@@ -1,0 +1,21 @@
+name: tile_snapshot
+description: 羊了个助手，在 Windows 和安卓上通过可见画面提供选牌建议。
+publish_to: none
+version: 1.0.0+33
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+dependencies:
+  crypto: ^3.0.7
+  pub_semver: ^2.2.1
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - LICENSE
+    - native/quickjs/LICENSE
+    - assets/
+    - policy/

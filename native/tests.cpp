@@ -1,0 +1,284 @@
+#include "tiles.h"
+#include <algorithm>
+#include <iostream>
+#include <cmath>
+#include <stdexcept>
+
+using tiles::Board;
+
+void check(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(what);
+}
+// Arbitrary glyphs, deliberately using identical colors and identical areas.
+// The centers and sizes of board and tray slots differ.
+Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t* bank=nullptr, int bytes=0) {
+    constexpr int w=640,h=1160;
+    std::vector<uint8_t> buf(w*h*4);
+    auto fill=[&](int l,int t,int width,int height,int rgb){
+        for(int y=t;y<t+height;++y)for(int x=l;x<l+width;++x){
+            int i=(y*w+x)*4;
+            buf[i]=rgb>>16;buf[i+1]=rgb>>8;buf[i+2]=rgb;buf[i+3]=255;
+        }
+    };
+    const bool wood=special>=15 && special<=17;
+    if(wood)fill(36,870,568,10,0xc2812d);
+    else fill(30,870,580,10,0x6b6660);
+    fill(30,880,580,90,wood||special==18?0x965b1b:0x55514d);
+    if(special==16)fill(155,916,9,9,0x105e62);
+    auto glyph=[&](int x,int y,int r,bool horizontal){
+        fill(x-r,y-r,r*2,r*2,0xf6ffcd);
+        int a=r*2/3,b=r/4;
+        if(!horizontal)std::swap(a,b);
+        fill(x-a,y-b,2*a,2*b,swapPalette?0x6032b7:0x105e62);
+    };
+    // First detected glyph changes after the rightmost tile enters the tray.
+    glyph(130,450,28,false);
+    glyph(260,450,28,true);
+    glyph(390,450,28,false);
+    if(afterPick)glyph(79,920,37,true);
+    else glyph(520,450,28,true);
+    if(special==1){
+        fill(229,589,62,62,0xe7b413);
+        fill(232,592,56,28,0xd7eeff);
+        fill(232,620,56,28,0x91cce4);
+        fill(242,613,36,14,0x105e62);
+    }else if(special==2 || special==19 || special==20){
+        fill(230,590,60,60,special==20?0xf4ffc1:0x35df10);
+        if(special==19)fill(230,590,60,34,0x333232);
+        if(special==20)fill(266,614,6,1,0xffef32);
+        for(int i=0;i<39;i++){
+            int left=i<=19?14-i*14/19:11-(i-20)*7/18;
+            int right=i<=19?19-i*7/19:24-(i-20)*14/18;
+            if(i>=17 && i<=21){left=0;right=24;}
+            fill(248+left,601+i,right-left,1,0xffef32);
+        }
+    }else if(special==3 || special==4){
+        // One outside row differs, but the center must remain uniform.
+        fill(129,949,60,1,0x222222);
+        if(special==4)fill(155,916,9,9,0x105e62);
+    }else if(special==5 || special==17){
+        glyph(239,920,37,true);
+    }else if(special==6){
+        // Neutral, asymmetric bars surrounding a coloured playfield.
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int i=4*(y*w+x);
+            if(!buf[i+3]){buf[i]=65;buf[i+1]=167;buf[i+2]=143;buf[i+3]=255;}
+        }
+        std::vector<uint8_t> padded((w+80)*h*4);
+        for(int y=0;y<h;++y){
+            auto row=padded.data()+4*y*(w+80);
+            std::fill_n(row,56*4,255);
+            std::copy_n(buf.data()+4*y*w,4*w,row+56*4);
+        }
+        return tiles::read(padded.data(),w+80,h);
+    }else if(special==7 || special==8){
+        // The tall stroke divides a bright tile. One top corner has
+        // a proven foot in case 7, an unrelated obstruction in case 8.
+        fill(200,600,56,56,0xf6ffcd);
+        fill(225,600,6,56,0x1457ef);
+        glyph(200,567,28,false);
+        fill(200,600,26,6,special==7?0x72a313:0x333333);
+    }else if(special>=9 && special<=12){
+        glyph(320,600,28,true);
+        if(special<=10){
+            fill(292,572,56,5,special==9?0x72a313:0x44620b);
+        }else if(special==11){
+            for(int j=0;j<13;j++){
+                const int g=140+j*7;
+                fill(292,572+j,56,1,(g*245/255<<16)|(g<<8)|(g*205/255));
+            }
+        }else fill(292,572,56,13,0x333333);
+    }else if(special==13 || special==14){
+        glyph(320,805,special==13?32:45,true);
+    }
+    return tiles::read(buf.data(),w,h,bank,bytes);
+}
+void customPatterns() {
+    for(bool skin:{false,true}){
+        auto a=customScan(false,skin), b=customScan(true,skin);
+        check(a.error.empty() && b.error.empty(),"custom frame");
+        check(a.patterns.size()==2 && b.patterns.size()==2,"two same-color patterns");
+        check(a.cards.size()==4 && b.cards.size()==3 && b.hand.size()==1,"geometry");
+        check(a.cards[0].face==a.cards[2].face && a.cards[0].face!=a.cards[1].face,"different strokes");
+        check(b.hand.front()==b.cards[1].face,"different scale, same icon");
+        check(a.cards[0].face!=b.cards[0].face,"local IDs reordered");
+        uint8_t ids[2]{};
+        constexpr int size=2*sizeof(tiles::Pattern);
+        const auto* oldData=reinterpret_cast<const uint8_t*>(a.patterns.data());
+        const auto* newData=reinterpret_cast<const uint8_t*>(b.patterns.data());
+        check(tile_map_faces(oldData,size,newData,size,ids,2)==2,"map icons");
+        check(ids[b.hand.front()-1]==a.cards.back().face,"aligned tray");
+        check(ids[b.cards[0].face-1]==a.cards[0].face,"aligned board");
+        check(tile_map_faces(oldData,size,newData,size-1,ids,2)==-1,"truncated input");
+    }
+}
+// Cover three quarters with complete ordinary tiles. All dimensions are
+// relative to a half-tile grid, including the custom, asymmetric ink.
+enum class Corner { Bolt, Green, YellowBlock, Color, Blue, LowerLip, Stacked, BlankUnderRim,
+                    InnerStroke, MissingStroke, Seam };
+Board cornerScan(Corner kind, int q, int pitch) {
+    int w=10*pitch,h=18*pitch,cx=5*pitch,cy=8*pitch;
+    std::vector<uint8_t> pixels(w*h*4,255);
+    auto rect=[&](int x,int y,int dx,int dy,int rgb){
+        for(int j=y;j<y+dy;++j)for(int i=x;i<x+dx;++i){
+            int k=(j*w+i)*4;
+            pixels[k]=rgb>>16;pixels[k+1]=rgb>>8;pixels[k+2]=rgb;
+        }
+    };
+    rect(0,0,w,h,0x41a88d);
+    rect(pitch/2,14*pitch,9*pitch,pitch/6,0x6b6660);
+    rect(pitch/2,14*pitch+pitch/6,9*pitch,pitch*4/3,0x55514d);
+    int r=int(std::round(.46*pitch));
+    const bool edge=kind==Corner::InnerStroke || kind==Corner::MissingStroke || kind==Corner::Seam;
+    auto symbol=[&](int x,int y,bool dim){
+        if(edge){
+            // Only the last two sample rows have colour. The standard
+            // central patch misses the inner edge of the stroke.
+            const int height=kind==Corner::Seam?pitch/24:pitch/10;
+            const int left=q%2?pitch/10:-pitch/10-pitch/5;
+            rect(x+left,y-height,pitch/5,height,dim?0x09354a:0x0f587b);
+            return;
+        }
+        int dx=(q%2?1:-1)*pitch/4,dy=(q/2?1:-1)*pitch/4;
+        rect(x+dx-pitch/8,y+dy-pitch/8,pitch/4,pitch/4,dim?0x09354a:0x0f587b);
+    };
+    const bool stacked=kind==Corner::Stacked || kind==Corner::BlankUnderRim;
+    if(edge){
+        rect(cx-r,cy-r,2*r,2*r,0x93997b);
+        if(kind!=Corner::MissingStroke)symbol(cx,cy,true);
+    }else if(stacked){
+        // Two overlapping shaded tiles. The upper tile's lower edge crosses
+        // the only exposed quadrant of the lower tile.
+        rect(cx-r,cy-r,2*r,2*r,0x93997b);
+        if(kind==Corner::Stacked)symbol(cx,cy,true);
+        rect(cx-r,cy-pitch/2-r,2*r,2*r,0x93997b);
+        symbol(cx,cy-pitch/2,true);
+        rect(cx-r,cy,2*r,pitch/10,0x44620b);
+    }else if(kind==Corner::LowerLip){
+        rect(cx-r,cy-r,2*r,2*r,0x93997b);
+        symbol(cx,cy,true);
+        rect(cx-r,cy,2*r,pitch/10,0x72a313);
+    }else if(kind==Corner::Color||kind==Corner::Blue){
+        rect(cx-r,cy-r,2*r,r,0x818f99);
+        rect(cx-r,cy,2*r,r,0x577a89);
+        if(kind==Corner::Color)symbol(cx,cy,true);
+    }else{
+        rect(cx-r,cy-r,2*r,2*r,0x2b9909);
+        if(kind==Corner::YellowBlock)
+            rect(cx-pitch/3,cy-pitch/3,pitch*2/3,pitch*2/3,0x998d22);
+        if(kind==Corner::Bolt){
+            for(int j=-pitch/3;j<pitch/3;++j){
+                const int half=pitch/5-std::abs(j)/2;
+                int mid=(j<0?-1:1)*std::abs(j)/5;
+                rect(cx+mid-half,cy+j,half*2,1,0x998d22);
+            }
+        }
+    }
+    for(int i=0;i<4;++i){
+        if(i==q)continue;
+        int x=cx+(i%2?1:-1)*pitch/2,y=cy+(i/2?1:-1)*pitch/2;
+        if(stacked && i<2)y=cy-pitch;
+        rect(x-r,y-r,2*r,2*r,0xf6ffcd);
+        symbol(x,y,false);
+    }
+    return tiles::read(pixels.data(),w,h);
+}
+
+void hiddenSpecials() {
+    for(int pitch:{48,56,64,72,82,88,90,92,96,100,106,112,118})for(int q=0;q<4;++q){
+        if(q<2){
+            auto corner=cornerScan(Corner::InnerStroke,q,pitch);
+            check(corner.cards.size()==3 && corner.hidden.size()==1 &&
+                  corner.hidden[0].face==corner.cards[0].face &&
+                  corner.hidden[0].parents.size()==3,"corner with ink only on inner edge");
+            for(auto kind:{Corner::MissingStroke,Corner::Seam})
+                check(cornerScan(kind,q,pitch).hidden.empty(),"blank edge and straight seam rejected");
+        }
+        if(q>=2){
+            const auto b=cornerScan(Corner::LowerLip,q,pitch);
+            check(b.cards.size()==3 && b.hidden.size()==1 &&
+                  b.hidden.front().face==b.cards.front().face && b.hidden.front().parents.size()==3,
+                  "lower corner under the green rim of a bright tile");
+            for(auto kind:{Corner::Stacked,Corner::BlankUnderRim}){
+                const auto s=cornerScan(kind,q,pitch);
+                check(s.error.empty() && s.cards.size()==3,"stacked occluders stay selectable");
+                check(s.hidden.size()==(kind==Corner::Stacked?2u:1u),"shaded rim alone cannot supply an icon");
+                if(kind==Corner::Stacked){
+                    const auto& lower=s.hidden.back();
+                    check(lower.face==s.cards.front().face && std::abs(lower.y-8*pitch)<=1 &&
+                          std::find(lower.parents.begin(),lower.parents.end(),3)!=lower.parents.end(),
+                          "only the bottom corner visible below a shaded parent");
+                }
+            }
+        }
+        for(auto kind:{Corner::Bolt,Corner::Color,Corner::Green,Corner::YellowBlock,Corner::Blue}){
+            auto b=cornerScan(kind,q,pitch);
+            check(b.error.empty() && b.cards.size()==3,"occluders remain selectable");
+            if(kind!=Corner::Bolt && kind!=Corner::Color){
+                check(b.hidden.empty(),"insufficient special evidence");
+                continue;
+            }
+            check(b.hidden.size()==1,"one exposed quadrant");
+            auto& h=b.hidden[0];
+            check(h.parents.size()==3 && !h.reserve && h.timer==0,"covered card has no timer");
+            if(kind==Corner::Bolt)
+                check(h.bolt && h.face==0 && tiles::serialize(b).find("\"gold\":0")!=std::string::npos,"covered lightning");
+            else check(!h.bolt && h.face==b.cards[0].face,"custom face on blue background");
+        }
+    }
+}
+int main() {
+    hiddenSpecials();
+    customPatterns();
+    for(bool held:{false,true}){
+        auto wood=customScan(held,false,15);
+        check(wood.error.empty() && wood.trayY==880 && wood.hand.size()==size_t(held)
+              && wood.cards.size()==(held?3:4),"wooden tray and occupied first slot");
+    }
+    check(customScan(true,false,16).error=="slot","wooden slot with a nonuniform centre");
+    check(customScan(true,false,17).reason=="gap","wooden tray with a gap");
+    check(customScan(false,false,18).error=="slot","brown overlay without wooden lip");
+    auto padded=customScan(true,false,6);
+    check(padded.left==56 && padded.playWidth==640 && padded.width==720 &&
+          padded.cards.size()==3 && padded.cards[0].x==186 && padded.slots.size()==1 &&
+          padded.slots[0].x==135,"side margins and original coordinates");
+    auto shifted=customScan(true,false,3);
+    check(shifted.error.empty() && shifted.hand.size()==1,"empty slot edge");
+    auto occupied=customScan(true,false,4);
+    check(occupied.error=="slot" && occupied.failedSlot==2 && occupied.cards.empty(),
+          "reject nonuniform interior");
+    auto gap=customScan(true,false,5);
+    check(gap.error=="slot" && gap.reason=="gap" && gap.failedSlot==3 &&
+          gap.filled==1 && gap.hand.empty(),"gap diagnostics without partial advice");
+    check(customScan(false,false,7).cards.size()==6,"recover under verified lip");
+    check(customScan(false,false,8).cards.size()==5,"unverified obstruction");
+    for(int mode:{9,10,11}){
+        const auto b=customScan(false,false,mode);
+        check(b.error.empty() && b.cards.size()==5 &&
+              std::abs(b.cards.back().y-600)<=1 && b.cards.back().face==b.cards[1].face,
+              "align icons under an upper rim or fading shadow");
+    }
+    check(customScan(false,false,12).cards.size()==4,"unrelated banner stays excluded");
+    const auto reserve=customScan(false,false,13);
+    check(reserve.cards.size()==5 && reserve.cards.back().reserve,"stationary reserve");
+    check(customScan(false,false,14).error=="motion","flying tile in reserve area");
+    auto rotating=customScan(false,false,1);
+    check(rotating.cards.size()==5 && rotating.cards.back().marked,"recoloring frame");
+    auto bolt=customScan(false,false,2);
+    check(bolt.cards.size()==5 && bolt.cards.back().bolt && bolt.cards.back().timer==4,
+          "lightning charge");
+    auto timed=customScan(false,false,19);
+    check(timed.cards.size()==5 && timed.cards.back().bolt && timed.cards.back().timer==2,
+          "partly depleted lightning charge");
+    auto pale=customScan(false,false,20);
+    check(pale.cards.size()==5 && pale.cards.back().bolt,"lightning on cream with detached specks");
+    auto sample=customScan(false,false);
+    auto first=reinterpret_cast<const uint8_t*>(sample.patterns.data());
+    auto withBank=customScan(false,true,0,first,2*sizeof(tiles::Pattern));
+    check(withBank.cards.size()==4 && withBank.patterns.size()==4,"extra references available for hidden tiles");
+    check(customScan(false,false,0,first,1).error=="patterns","partial reference rejected");
+    check(tiles::read(nullptr, 900, 1681).error == "size", "null buffer");
+    check(tile_alloc(-1) == nullptr, "negative size");
+    check(tile_alloc(96000001) == nullptr, "over limit");
+    std::cout << "Native guards and pattern recognition passed\n";
+}

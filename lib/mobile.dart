@@ -1,0 +1,52 @@
+import 'round.dart';
+import 'session.dart';
+
+// Only geometry and short labels go back to the Android overlay.
+Map<String, dynamic> mobileHints(Board b, int limit) {
+  if (!b.valid || b.advice.isEmpty || b.advice['intro'] == true) return {};
+  final info = b.advice;
+  final marks = <List<Object>>[];
+  String tip = '';
+  if (info['outOfSync'] == true) {
+    final choices = info['repeatChoices'] as List? ?? const [];
+    for (int i = 0; i < choices.length; i++) {
+      final c = choices[i];
+      marks.add([
+        c['x'] * b.width / 900,
+        b.trayY + (c['y'] - 1315) * b.width / 900,
+        b.pitch,
+        '${i + 1}',
+        'check'
+      ]);
+    }
+    tip = choices.isNotEmpty
+        ? '回助手确认刚才点的紫框编号'
+        : info['awaitingColor'] == true
+            ? '等待变色结束'
+            : '请回助手核对本局进度';
+  } else {
+    final item = info['item'];
+    if (item != null) {
+      tip = item == 'revive' ? '请确认能否复活' : '建议使用${items[item] ?? '道具'}';
+    } else {
+      if (info['scoreMode'] == 'revive') {
+        tip = '这一步可能需要复活';
+      } else if (info['risk'] is String) {
+        tip = info['risk'];
+      }
+      final list = b.ranked(limit);
+      for (int i = 0; i < list.length; i++) {
+        final tile = b.tiles[list[i]];
+        final label = i == 0 ? '首选' : tile.score!.toStringAsFixed(1);
+        marks.add(
+            [tile.x, tile.y, tile.size, label, i == 0 ? 'first' : 'score']);
+      }
+      if (marks.isEmpty && tip.isEmpty) tip = '暂无安全选择，请检查底槽';
+    }
+  }
+  return {
+    'marks': marks,
+    'tip': tip,
+    'y': b.trayY - b.playWidth * .072,
+  };
+}

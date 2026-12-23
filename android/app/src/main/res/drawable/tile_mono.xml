@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed launchers tint the alpha mask. Leave gaps between the arrows, rails and fleece. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp" android:height="64dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:pathData="M32,17 H68 M32,83 H68 M17,32 V68 M83,32 V68" />
+    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round" android:strokeWidth="2"
+        android:pathData="
+            M13,17 L17,13 22,18 25,15 27,27 15,25 18,22 Z
+            M87,17 L83,13 78,18 75,15 73,27 85,25 82,22 Z
+            M13,83 L17,87 22,82 25,85 27,73 15,75 18,78 Z
+            M87,83 L83,87 78,82 75,85 73,73 85,75 82,78 Z" />
+    <group android:translateX="18" android:translateY="17">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="
+                M32,5 Q24,5 21,12 C12,10 5,17 7,24
+                C0,27 0,38 7,42 C5,50 12,56 19,55
+                C22,62 30,62 32,59 C38,62 44,60 45,55
+                C53,56 59,50 57,42 C64,38 64,27 57,24
+                C59,17 52,10 43,12 Q40,5 32,5 Z
+                M32,26 C21,22 14,35 17,44 C20,55 44,55 47,44
+                C50,35 43,22 32,26 Z
+                M16,28 C8,29 4,37 9,39 Q14,40 16,28 Z
+                M48,28 C56,29 60,37 55,39 Q50,40 48,28 Z" />
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M26,29 a4,5.5 10,1 0,0.1 0 Z M38,29 a4,5.5 10,1 0,0.1 0 Z" />
+        <path android:strokeWidth="2.4" android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round" android:pathData="M28,44 Q32,48 36,44" />
+    </group>
+</vector>

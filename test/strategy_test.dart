@@ -1,0 +1,954 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tile_snapshot/policy_runtime.dart';
+import 'package:tile_snapshot/session.dart';
+import 'package:tile_snapshot/round.dart';
+
+typedef Json = Map<String, dynamic>;
+Json card(int x, int y, int face,
+        {List<int> under = const [], int depth = 0}) =>
+    {
+      'x': x,
+      'y': y,
+      'face': face,
+      'parents': under,
+      'blind': depth > 0,
+      'marked': false,
+      'reserve': false,
+      if (depth > 0)
+        'stack': {
+          'remaining': depth,
+          'bolts': [],
+          'path': [
+            for (int i = 0; i < depth; i++) [0, -i]
+          ]
+        },
+    };
+Json view(List<Json> cards, List<int> tray, {Set<String>? available}) => {
+      'cards': cards,
+      'tray': tray,
+      'pitch': 90,
+      'rules': 'auto',
+      'spent': [],
+      'items': {
+        for (final key in items.keys) key: available?.contains(key) ?? true
+      },
+      'undoFace': null,
+      'pendingShuffle': false,
+    };
+
+void main() {
+  final skip = Platform.environment['TILE_LIBRARY'] == null
+      ? 'Provide the compiled native library in TILE_LIBRARY.'
+      : false;
+  final sources = {
+    for (final f in Directory('policy').listSync().whereType<File>())
+      f.uri.pathSegments.last: f.readAsStringSync()
+  };
+  PolicyRuntime create([Directory? dir]) {
+    final runtime = PolicyRuntime(sources, dir);
+    addTearDown(runtime.close);
+    return runtime;
+  }
+
+  test(
+      'skip only a trailing displaced duplicate without changing the saved bank',
+      () {
+    final engine = create();
+    const cream = [245, 255, 205];
+    final icon = [
+      for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++)
+          ...(x >= 3 && x <= 12 && y >= 3 && y <= 12 && y != 4 && y != 8
+              ? [25, 30, 52]
+              : cream)
+    ];
+    final clipped = [
+      for (int x = 0; x < 16; x++) ...[130, 140, 90],
+      ...icon.skip(96),
+      ...icon.take(48)
+    ];
+    final other = [
+      for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++)
+          ...(x == 7 || x == 8 ? [20, 30, 45] : cream)
+    ];
+    void loads(List<int> data, List<int> expected) {
+      final text = jsonEncode({'version': 1, 'pixels': base64Encode(data)});
+      engine.save('patterns-v1.json', text);
+      expect(Play(engine).bank, orderedEquals(expected));
+      expect(engine.read('patterns-v1.json'), text);
+    }
+
+    loads([...icon, ...clipped], icon);
+    loads([...icon, ...other], [...icon, ...other]);
+    final middle = [...icon, ...clipped, ...other];
+    loads(middle, middle);
+    final darkEdge = [...icon, ...clipped.take(48), ...other.skip(48)];
+    loads(darkEdge, darkEdge);
+  }, skip: skip);
+
+  final exposed = [
+    card(360, 450, 2),
+    card(360, 540, 1),
+    card(585, 540, 1),
+    card(720, 540, 1),
+    card(360, 630, 3),
+    card(225, 810, 2),
+    card(585, 810, 3),
+    card(720, 810, 4)
+  ];
+  final covered = [
+    card(315, 495, 5, under: [0, 1]),
+    card(405, 495, 6, under: [0, 1]),
+    card(315, 585, 7, under: [1, 4]),
+    card(405, 585, 8, under: [1, 4])
+  ];
+  final tutorial = [
+    for (final y in [609, 786, 929])
+      for (final x in [317, 450, 582]) card(x, y, (x + y) % 5 + 1)
+  ];
+  Board scan(List<Json> cards, {List<int> hand = const []}) => Board({
+        'w': 900,
+        'h': 1681,
+        'pitch': 90,
+        'trayY': 1315,
+        'hand': hand,
+        'error': '',
+        'order': <int>[],
+        // Distinct RGB samples so subsequent scans exercise the native matcher.
+        'patterns': [
+          for (int i = 0; i < 8; i++)
+            ([
+                  for (int bit in [1, 2, 4]) (i & bit) == 0 ? '18' : 'd8'
+                ].join() *
+                256)
+        ].join(),
+        'cards': [
+          for (final c in cards)
+            if ((c['parents'] as List).isEmpty)
+              [c['x'], c['y'], 90, c['face'], 0]
+        ],
+        'observed': cards,
+      });
+  test('intro is ignored through the last pick and never creates a checkpoint',
+      () {
+    final engine = create();
+    final play = Play(engine);
+    for (final group in [
+      tutorial,
+      tutorial.skip(4).toList(),
+      tutorial.sublist(8)
+    ]) {
+      final board = scan(group);
+      final result = play.analyze(board, {});
+      expect(result['intro'], true);
+      expect(play.previous, isNull);
+      expect(play.verifiedSteps, 0);
+      expect(play.bank, isEmpty);
+      expect(engine.exists('round-v1.json'), false);
+      expect(engine.exists('patterns-v1.json'), false);
+    }
+    final next = play.analyze(scan([...exposed, ...covered]), {});
+    expect(next['index'], 1);
+    expect(next.containsKey('sequence'), isFalse);
+    expect(
+        jsonDecode(engine.read('round-v1.json'))['events']
+            .last
+            .containsKey('batch'),
+        isFalse);
+    expect(next['verifiedSteps'], 0);
+    expect(next['learning'], true);
+    expect(engine.exists('round-v1.json'), true);
+    expect(
+        scan([for (int i = 0; i < 9; i++) card(150 + 90 * i, 720, 1)])
+            .introductory(),
+        false);
+  }, skip: skip);
+  // Tray-relative geometry of the two upper pairs and lower triple.
+  final pairs = [
+    card(270, 609, 1),
+    card(360, 609, 2),
+    card(540, 609, 3),
+    card(630, 609, 3),
+    card(360, 845, 2),
+    card(450, 845, 2),
+    card(540, 845, 2)
+  ];
+  final dense = [
+    for (int i = 0; i < 24; i++)
+      card(120 + 105 * (i % 7), 370 + 110 * (i ~/ 7), 1 + i ~/ 3)
+  ];
+  test(
+      'a different tutorial after step five waits without touching the checkpoint',
+      () {
+    final engine = create();
+    final play = Play(engine);
+    for (int n = 0; n <= 5; ++n) {
+      final r = play.analyze(
+          scan(dense.sublist(n), hand: List.filled(n % 3, n < 3 ? 1 : 2)), {});
+      expect(r['verifiedSteps'], n);
+    }
+    final checkpoint = engine.read('round-v1.json');
+    final bank = play.bank;
+    for (final b in [
+      scan(pairs),
+      scan(pairs.sublist(1), hand: [1]),
+      scan([card(270, 564, 3), card(270, 654, 2)], hand: [2, 2])
+    ]) {
+      final r = play.analyze(b, {});
+      expect(r['intro'], true);
+      expect(r['outOfSync'], isNot(true));
+      expect(engine.read('round-v1.json'), checkpoint);
+      expect(play.bank, same(bank));
+    }
+    final next = play.analyze(scan(dense), {});
+    expect(next['verifiedSteps'], 0);
+    expect(next['learning'], true);
+    expect(next['outOfSync'], isNot(true));
+  }, skip: skip);
+
+  test('endgame, occupied tray and blind stacks are not fresh tutorials', () {
+    expect(scan(pairs, hand: [1]).introductory(), false);
+    expect(scan([card(270, 609, 1, depth: 4), ...pairs.skip(1)]).introductory(),
+        false);
+    final play = Play(create());
+    play.analyze(scan([...pairs, card(120, 400, 1)]), {});
+    expect(play.analyze(scan(pairs), {})['intro'], isNot(true));
+    expect(play.waitingForSecond, false);
+  }, skip: skip);
+
+  test('a return first tries to resume even when a triple empties the tray',
+      () {
+    final play = Play(create());
+    play.analyze(scan(dense), {});
+    for (int i = 1; i <= 3; ++i) {
+      final b = scan(dense.sublist(i), hand: List.filled(i % 3, 1));
+      final r = play.analyze(b, {'returned': true});
+      expect(r['verifiedSteps'], i);
+      expect(r['newOpening'], isNot(true));
+      expect(play.analyze(b, {'returned': true})['verifiedSteps'], i);
+    }
+    expect(play.analyze(scan(pairs), {})['intro'], true);
+    expect(
+        play.analyze(
+            scan(dense.sublist(3)), {'returned': true})['verifiedSteps'],
+        3);
+  }, skip: skip);
+
+  test('a new deal with the same number of sites needs a scene boundary', () {
+    final play = Play(create());
+    final other = [
+      for (final c in dense) {...c, 'face': (c['face'] as int) % 8 + 1}
+    ];
+    play.analyze(scan(dense), {
+      'items': {'revive': false}
+    });
+    expect(play.analyze(scan(other), {})['newOpening'], isNot(true));
+    final r = play.analyze(scan(other), {'returned': true});
+    expect(r['newOpening'], true);
+    expect(r['verifiedSteps'], 0);
+    expect(r['outOfSync'], isNot(true));
+    expect((r['inventory'] as Map).values, everyElement(true));
+  }, skip: skip);
+  test('a mostly depleted board after a pause cannot prove a new opening', () {
+    final play = Play(create());
+    play.analyze(scan(dense), {});
+    play.analyze(scan(dense.sublist(1), hand: [1]), {});
+    final smaller = [
+      for (int i = 0; i < 12; i++)
+        card(180 + 110 * (i % 6), 885 + 110 * (i ~/ 6), 1 + i ~/ 3),
+    ];
+    final retry = play.analyze(scan(smaller), {'returned': true});
+    expect(retry['newOpening'], isNot(true));
+    expect(retry['outOfSync'], true);
+    expect(play.verifiedSteps, 1);
+    final recovered = play.analyze(scan(dense.sublist(1), hand: [1]), {});
+    expect(recovered['verifiedSteps'], 1);
+    expect(recovered['outOfSync'], isNot(true));
+  }, skip: skip);
+  test('an untouched small opening does not block a new 32-tile board', () {
+    final engine = create();
+    final small = engine.evaluate(view(tutorial, []));
+    expect(small['steps'], 0);
+    final next = engine.evaluate(view([
+      for (int i = 0; i < 32; i++)
+        card(116 + 95 * (i % 8), 410 + 110 * (i ~/ 8), 1 + i ~/ 3)
+    ], []));
+    expect(next['outOfSync'], isNot(true));
+    expect(next['index'], isNotNull);
+    expect(next['newOpening'], true);
+    expect(next['known'], 32);
+    expect(next['steps'], 0);
+  }, skip: skip);
+  test('a triple emptying the tray keeps the current progress', () {
+    final engine = create();
+    final cards = [
+      for (int i = 0; i < 12; i++)
+        card(233 + 135 * (i % 4), 505 + 135 * (i ~/ 4), 1 + i ~/ 3)
+    ];
+    for (int i = 0; i <= 3; i++) {
+      final result =
+          engine.evaluate(view(cards.sublist(i), List<int>.filled(i % 3, 1)));
+      expect(result['steps'], i);
+      expect(result['newOpening'], isNot(true));
+    }
+  }, skip: skip);
+  test('unoffered groups account for triples without inventing skipped frames',
+      () {
+    final cards = [
+      for (int i = 0; i < 12; i++)
+        card(180 + 135 * (i % 4), 495 + 135 * (i ~/ 4), 1 + i ~/ 3)
+    ];
+    final engine = create();
+    engine.evaluate({...view(cards, []), 'batch': false});
+    final next = {
+      ...view(cards.skip(5).toList(), [2, 2]),
+      'batch': false
+    };
+    final result = engine.evaluate(next);
+    expect(result['recovered'], 5);
+    expect(result['steps'], 5);
+    expect(result['cleared'], 3);
+    expect(result['learning'], true);
+    expect(engine.evaluate(next)['steps'], 5);
+    expect(engine.evaluate(next)['recovered'], 0);
+    final saved = jsonDecode(engine.read('round-v1.json'));
+    expect(saved['events'], hasLength(2));
+    engine.close();
+    final restored = engine.evaluate(next);
+    expect(restored['steps'], 5);
+    expect(restored['restoredItems'], isNotNull);
+    final third = engine.evaluate(view(cards.skip(6).toList(), []));
+    expect(third['steps'], 6);
+    expect(third['cleared'], 6);
+  }, skip: skip);
+  test('a closed session can verify a new group without an offered sequence',
+      () {
+    final engine = create();
+    engine.evaluate({...view(exposed, []), 'batch': false});
+    engine.close();
+    final resumed = engine.evaluate(view(exposed.skip(2).toList(), [1, 2]));
+    expect(resumed['steps'], 2);
+    expect(resumed['restoredItems'], isNotNull);
+  }, skip: skip);
+  test('impossible gaps keep the checkpoint and can be retried', () {
+    final engine = create();
+    final cards = [
+      for (int i = 0; i < 12; i++)
+        card(180 + 135 * (i % 4), 495 + 135 * (i ~/ 4), 1 + i ~/ 3)
+    ];
+    final after = cards.skip(3).toList();
+    engine.evaluate({...view(cards, []), 'batch': false});
+    final before = engine.read('round-v1.json');
+    for (final shot in [
+      view(after, [3]), // tray mismatch
+      view([...after, card(50, 1150, 1)], []), // unrelated reveal
+      {
+        ...view(after, []),
+        'spent': ['shuffle']
+      },
+      {...view(after, []), 'rules': 'gold'},
+      {...view(after, []), 'rules': 'color'},
+      view([
+        {...after.first, 'marked': true},
+        ...after.skip(1)
+      ], []),
+      view([
+        {...after.first, 'gold': 2},
+        ...after.skip(1)
+      ], []),
+      view([
+        {...after.first, 'face': 8},
+        ...after.skip(1)
+      ], []),
+    ]) {
+      final result = engine.evaluate(shot);
+      expect(result['outOfSync'], true);
+      expect(result['steps'], 0);
+      expect(engine.read('round-v1.json'), before);
+    }
+    expect(engine.evaluate(view(after, []))['steps'], 3);
+  }, skip: skip);
+  test('a full tray before the triple cannot be skipped', () {
+    final engine = create();
+    final cards = [
+      for (int i = 0; i < 9; i++)
+        card(180 + 135 * (i % 4), 495 + 135 * (i ~/ 4), 1 + i ~/ 3)
+    ];
+    final tray = [4, 5, 6, 7, 8, 9];
+    engine.evaluate(view(cards, tray));
+    expect(
+        engine.evaluate(view(cards.skip(3).toList(), tray))['outOfSync'], true);
+  }, skip: skip);
+  test('two verified steps, checkpoint and resume with the same face IDs', () {
+    final dir = Directory.systemTemp.createTempSync('tile-policy-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final engine = create(dir);
+    final start = engine.evaluate(view([...exposed, ...covered], []));
+    expect(start['index'], 1);
+    expect(start.containsKey('sequence'), isFalse);
+    final after = view([
+      card(315, 495, 5),
+      card(405, 495, 6),
+      ...exposed.skip(2),
+      card(315, 585, 7, under: [4]),
+      card(405, 585, 8, under: [4])
+    ], [
+      1,
+      2
+    ]);
+    final confirmed = engine.evaluate(after);
+    expect(confirmed['steps'], 2);
+    expect(confirmed['recovered'], 2);
+    expect(engine.warning, isNull);
+    engine.close();
+    final resumed = create(dir).evaluate(after);
+    expect(resumed['steps'], 2);
+    expect(resumed['index'], confirmed['index']);
+    expect(resumed['restoredItems'], isNotNull);
+  }, skip: skip);
+  test('restore a legacy two-pick checkpoint without offering another group',
+      () {
+    final engine = create();
+    engine.evaluate({
+      ...view([...exposed, ...covered], []),
+      'batch': true
+    });
+    engine.close();
+    final after = view([
+      card(315, 495, 5),
+      card(405, 495, 6),
+      ...exposed.skip(2),
+      card(315, 585, 7, under: [4]),
+      card(405, 585, 8, under: [4])
+    ], [
+      1,
+      2
+    ]);
+    final resumed = engine.evaluate(after);
+    expect(resumed['restoredItems'], isNotNull);
+    expect(resumed['accepted'], 2);
+    expect(resumed['steps'], 2);
+    expect(resumed['index'], isNotNull);
+    expect(resumed.containsKey('sequence'), isFalse);
+    expect(engine.evaluate(after)['steps'], 2);
+  }, skip: skip);
+  test(
+      '5/7, two pairs, two piles and a covered route depend on item availability',
+      () {
+    final faces = [
+      card(278, 482, 12),
+      card(368, 482, 2),
+      card(548, 482, 3),
+      card(278, 572, 2),
+      card(548, 572, 8),
+      card(503, 713, 6),
+      card(733, 792, 7, depth: 4),
+      card(182, 826, 13, depth: 7),
+      card(458, 893, 6),
+      card(323, 527, 12, under: [0, 1, 3]),
+      card(459, 755, 8, under: [5]),
+      card(414, 709, 11, under: [10]),
+    ];
+    Json run(Set<String>? usable, [List<int> extra = const []]) => create()
+        .evaluate(view(faces, [4, 4, 11, 11, 12, ...extra], available: usable)
+          ..['pitch'] = 91);
+    final revive = run(null);
+    expect(revive['index'], 5);
+    expect(revive['scoreMode'], 'revive');
+    expect(run({'revive'})['index'], 5);
+    expect(run({'move_out'})['item'], 'move_out');
+    final noItems = run({});
+    expect(noItems['index'], isNull);
+    expect(noItems['risk'], isNotEmpty);
+    expect(run({'revive'}, [1, 2])['item'], 'revive');
+  }, skip: skip);
+  test(
+      'automatic rule selection considers marked and lightning tiles on the opening',
+      () {
+    for (final mode in ['color', 'gold']) {
+      final obs = view([
+        {
+          ...exposed.first,
+          if (mode == 'color') 'marked': true,
+          if (mode == 'gold') ...{'face': 17, 'gold': 3}
+        },
+        ...exposed.skip(1),
+        ...covered
+      ], []);
+      obs['colorFaces'] = [1, 2, 3, 4, 5, 6, 7, 8];
+      expect(create().evaluate(obs)['profile'], mode);
+    }
+  }, skip: skip);
+
+  test('ordinary and legacy settings give a single recommendation', () {
+    final first = view([...exposed, ...covered], []);
+    final auto = create().evaluate(first);
+    expect(auto['profile'], 'ordinary');
+    expect(auto['detected'], isNull);
+    expect(auto['index'], 1);
+    expect(auto.containsKey('sequence'), isFalse);
+    for (final mode in ['ordinary', 'world', 'auto']) {
+      final result =
+          create().evaluate({...first, 'rules': mode, 'batch': true});
+      for (final key in ['profile', 'index', 'scores', 'sequence']) {
+        expect(result[key], auto[key]);
+      }
+      expect(result['stacks'], isA<List>());
+    }
+  }, skip: skip);
+
+  test('auto latches a late special until a new round, including after restore',
+      () {
+    for (final mode in ['gold', 'color']) {
+      final engine = create();
+      final base = view(exposed, []);
+      expect(engine.evaluate(base)['profile'], 'ordinary');
+      final reveal = view([
+        ...exposed.skip(1),
+        {
+          ...card(315, 405, mode == 'gold' ? 17 : 6),
+          if (mode == 'gold') 'gold': 4,
+          if (mode == 'color') 'marked': true
+        },
+      ], [
+        2
+      ]);
+      final next = engine.evaluate(reveal);
+      expect(next['steps'], 1);
+      expect(next['profile'], mode);
+      expect(next['detected'], mode);
+      final after =
+          view(exposed.skip(1).toList(), [2, mode == 'gold' ? 17 : 6]);
+      final latched = engine.evaluate(after);
+      expect(latched['steps'], 2);
+      expect(latched['profile'], mode);
+      engine.close();
+      final restored = engine.evaluate(after);
+      expect(restored['restoredItems'], isNotNull);
+      expect(restored['profile'], mode);
+      expect(engine.evaluate({...after, 'rules': 'ordinary'})['profile'],
+          'ordinary');
+      expect(engine.evaluate(after)['profile'], mode);
+      engine.close();
+      engine.forget('round-v1.json');
+      expect(engine.evaluate(base)['profile'], 'ordinary');
+    }
+  }, skip: skip);
+
+  test('a validated lightning edge is enough and survives a missing stripe',
+      () {
+    final engine = create();
+    Json stack(List<int> bolts) {
+      final first = card(360, 450, 2, depth: 4);
+      first['stack']['bolts'] = bolts;
+      return view([first, ...exposed.skip(1)], []);
+    }
+
+    expect(engine.evaluate(stack([1, 5]))['profile'], 'ordinary');
+    final detected = engine.evaluate(stack([3]));
+    expect(detected['profile'], 'gold');
+    expect(detected['visibleStacks'].single['bolt'], 3);
+    expect(detected['sequence'], isNull);
+    expect(engine.evaluate(stack([]))['profile'], 'gold');
+    expect(create().evaluate(view(exposed, [17]))['profile'], 'gold');
+  }, skip: skip);
+
+  test('a shaded bolt informs the rules without becoming a pick or timer', () {
+    final engine = create();
+    final cards = [
+      ...exposed,
+      {
+        ...card(315, 495, 17, under: [0, 1]),
+        'gold': 0
+      }
+    ];
+    final result = engine.evaluate(view(cards, []));
+    expect(result['profile'], 'gold');
+    expect(result['collected'], 0);
+    expect(result['sequence'], isNull);
+    expect(result['index'], inInclusiveRange(0, exposed.length - 1));
+    expect(result['scores'].last, isNull);
+    expect(engine.evaluate(view(cards, []))['steps'], 0);
+  }, skip: skip);
+
+  test('a hidden lightning observation bypasses the personal icon bank', () {
+    final play = Play(create());
+    final shot = scan([
+      ...exposed,
+      {
+        ...card(315, 495, 0, under: [0, 1]),
+        'gold': 0
+      }
+    ]);
+    final result = play.analyze(shot, {});
+    expect(result['profile'], 'gold');
+    expect(result['patterns'], 4);
+    expect(play.previous!['cards'].last['face'], 17);
+    expect(play.previous!['cards'].last['parents'], [0, 1]);
+  }, skip: skip);
+
+  test('complete layouts do not select a ruleset by tile count', () {
+    final points = [
+      for (final c in exposed) [c['x'], c['y'], false]
+    ];
+    for (final count in [222, 237, 291]) {
+      final engine = create();
+      engine.save(
+          'manual-v1-${points.length}-${'0' * 64}.json',
+          jsonEncode({
+            'version': 1,
+            'rounds': 1,
+            'anchor': {'pitch': 90, 'points': points},
+            'layout': [
+              for (int i = 0; i < count; i++)
+                [
+                  ...points[i % points.length],
+                  [if (i >= points.length) i - points.length]
+                ]
+            ],
+            'world': {
+              'colors': [0]
+            }
+          }));
+      final result = engine.evaluate(view(exposed, []));
+      expect(result['known'], count);
+      expect(result['complete'], isTrue);
+      expect(result['profile'], 'ordinary');
+    }
+  }, skip: skip);
+
+  test('a confirmed tenth lightning can pay out in the last slot', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {routeToBonus} from './supply_gold_route.mjs';
+import {prepareReward} from './screen_gold.mjs';
+import {beamSearch} from './supply_beam.mjs';
+globalThis.advise=message=>{
+    const {tray,revive,ticks=3,collected=9}=JSON.parse(message);
+    const bolt={id:11,face:17,ready:true,gold:ticks,parents:[]};
+    const free={id:12,face:6,ready:true,gold:0,parents:[]};
+    const view={tray,items:{revive,shuffle:true,move_out:true},collected,cards:[bolt]};
+    const memory={partial:true,slots:new Map(),shape:{work:[]},pressure:v=>v.cards.map(()=>1)};
+    const route=routeToBonus(view,memory,{need:1});
+    const beam=beamSearch(view,[[0]],[1],{steps:1,clock:{take:0,miss:0}});
+    const extra=prepareReward({...view,cards:[bolt,free]},memory,{},true);
+    return JSON.stringify({route,beam,extra});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    Json check(List<int> tray, {bool revive = false}) =>
+        runtime.evaluate({'tray': tray, 'revive': revive});
+    const fullNext = [1, 2, 3, 4, 5, 7];
+    const matchNext = [1, 2, 3, 4, 17, 17];
+    for (final denied in [
+      runtime.evaluate({'tray': fullNext, 'ticks': 0}),
+      runtime.evaluate({'tray': fullNext, 'collected': 8}),
+    ]) {
+      expect(denied['route'], isNull);
+      expect(denied['beam'], -1);
+    }
+    for (final allowed in [
+      check(fullNext),
+      check(fullNext, revive: true),
+      check(matchNext)
+    ]) {
+      expect(allowed['route'], 11);
+      expect(allowed['beam'], 0);
+    }
+    expect(check([1, 2, 3, 4, 5])['extra'], isNull);
+    expect(check([1, 2, 3, 4, 5], revive: true)['extra'], 12);
+    expect(check([1, 2, 3, 17, 17])['extra'], 12);
+    expect(check([1, 2, 3, 4])['extra'], 12);
+  }, skip: skip);
+
+  test('a covered lightning cannot fund the last slot before it is visible',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {routeToBonus} from './supply_gold_route.mjs';
+globalThis.advise=message=>{
+    const {revive}=JSON.parse(message);
+    const cards=[
+        {id:1,face:6,ready:true,parents:[],gold:0},
+        {id:2,face:17,ready:false,parents:[1],gold:0}
+    ];
+    const v={tray:[1,2,3,4,5],items:{revive,shuffle:true},collected:9,cards};
+    const memory={partial:true,slots:new Map(),shape:{work:[]},pressure:()=>[1,1]};
+    return JSON.stringify({route:routeToBonus(v,memory,{need:1})});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({'revive': false})['route'], isNull);
+    expect(runtime.evaluate({'revive': true})['route'], 1);
+  }, skip: skip);
+
+  test('slot seven requires a live observed timer or a natural match', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {PlayHint} from './screen_strategy.mjs';
+globalThis.advise=message=>{
+    const {old,collected}=JSON.parse(message);
+    const game=new PlayHint(old);
+    game.session.collected=collected;
+    const result=game.advise(old);
+    return JSON.stringify({index:result.index,item:result.item,steps:result.steps});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    Json check({int ticks = 1, int collected = 9, bool hidden = false}) {
+      final old = view([
+        if (hidden)
+          {
+            ...card(90, 360, 7, depth: 3),
+            'stack': {
+              'remaining': 3,
+              'bolts': [2],
+              'path': [
+                [0, 0],
+                [0, -1],
+                [0, -2]
+              ]
+            }
+          }
+        else
+          {...card(90, 360, 17), 'gold': ticks},
+        card(180, 360, 8),
+        card(270, 360, 9)
+      ], [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ], available: {});
+      return runtime.evaluate({'old': old, 'collected': collected});
+    }
+
+    expect(check(), {'index': 0, 'item': null, 'steps': 0});
+    expect(check(ticks: 0)['index'], isNull);
+    expect(check(collected: 8)['index'], isNull);
+    expect(check(hidden: true)['index'], isNull);
+  }, skip: skip);
+
+  test('reward estimates use remaining matches and ignore the selected copy',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {rewardEstimate} from './supply_gold_route.mjs';
+import {prepareReward} from './screen_gold.mjs';
+import {prepareShape} from './gold_open_play.mjs';
+globalThis.advise=message=>{
+    const sequence=Array.from({length:32},(_,i)=>[i,0,1]);
+    const blockers=sequence.map((_,i)=>i===0||i===28?[]:[i-1]);
+    const shape=prepareShape({sequence,blockers});
+    const memory={shape,slots:new Map([[1,0],[2,1],[3,28],[4,2],[5,29]]),
+        pressure:v=>v.cards.map(()=>1)};
+    const v={tray:[1,2,3],items:{revive:true},cards:[
+        {id:1,face:6,ready:true},{id:2,face:7,ready:true},
+        {id:3,face:6,ready:false},{id:4,face:7,ready:false},
+        {id:5,face:8,ready:false,blind:true},{id:-1,face:7,reserve:true},
+        {id:9,face:9,ready:false}
+    ]};
+    const q=rewardEstimate(v,memory);
+    return JSON.stringify({
+        chosen:prepareReward(v,memory,{},true),
+        main:q.faceValue(7,1,q.places[1]),
+        side:q.faceValue(6,1,q.places[0]),
+        unknown:q.faceValue(9),blind:q.faceValue(8)
+    });
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final r = runtime.evaluate({});
+    expect(r['chosen'], 2);
+    expect(r['main'], greaterThan(0));
+    expect(r['side'], lessThan(0));
+    expect(r['unknown'], 0);
+    expect(r['blind'], lessThan(0));
+  }, skip: skip);
+
+  test('the last triple may replace a whole surface after a verified payout',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {PlayHint} from './screen_strategy.mjs';
+globalThis.advise=message=>{
+    const {old,next}=JSON.parse(message);
+    const game=new PlayHint(old);
+    game.session.collected=9;
+    const result=game.advise(old);
+    return JSON.stringify({index:result.index,paid:game.afterBonus(next)});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    Json check({int tail = 2, int spare = 10}) {
+      final old = view([
+        {...card(90, 360, 17), 'gold': 2},
+        card(180, 360, 1),
+        card(270, 360, 10),
+        card(360, 360, 13),
+        card(450, 360, 13),
+        card(540, 360, spare)
+      ], [
+        1,
+        1,
+        10,
+        17,
+        17,
+        13
+      ], available: {});
+      final next = view(
+          [card(180, 540, 2), card(270, 540, 2), card(360, 540, tail)], [],
+          available: {});
+      return runtime.evaluate({'old': old, 'next': next});
+    }
+
+    expect(check()['paid'], isTrue);
+    expect(check(tail: 3)['paid'], isFalse);
+    expect(check(spare: 8)['paid'], isFalse);
+  }, skip: skip);
+
+  test(
+      'a same-position replacement needs a unique expired timer and empty tray',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {PlayHint} from './screen_strategy.mjs';
+globalThis.advise=message=>{
+    const {old,next}=JSON.parse(message);
+    const game=new PlayHint(old);
+    game.session.collected=9;
+    game.advise(old);
+    return JSON.stringify({paid:game.afterBonus(next)});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    bool replaced(
+        {int count = 6,
+        int timer = 0,
+        bool two = false,
+        bool item = false,
+        bool empty = true}) {
+      List<Json> cards(int ticks) => [
+            {...card(90, 360, 17), 'gold': ticks},
+            card(180, 360, 2),
+            card(270, 360, 4),
+            if (two) {...card(360, 360, 17), 'gold': ticks}
+          ];
+      final old = view(cards(1), [17, 8, 8, 3, 13, 9].take(count).toList());
+      final next = view(cards(timer), empty ? [] : [17]);
+      if (item) next['spent'] = ['move_out'];
+      return runtime.evaluate({'old': old, 'next': next})['paid'] as bool;
+    }
+
+    expect(replaced(), isTrue);
+    expect(replaced(count: 3), isFalse);
+    expect(replaced(timer: 1), isFalse);
+    expect(replaced(two: true), isFalse);
+    expect(replaced(item: true), isFalse);
+    expect(replaced(empty: false), isFalse);
+  }, skip: skip);
+
+  test('lightning payout drops the exposure penalty and favors revival', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {supplyGoldForShape} from './screen_gold.mjs';
+globalThis.advise=message=>{
+    const shape={};
+    const options={cover:-1,timers:{take:0,miss:0},late:{revive:false}};
+    const policy={memory:{shape,paid:false},decide(){
+        return [this.options.cover,this.options.late.revive];
+    }};
+    const player=supplyGoldForShape(shape,options,[],null,policy);
+    const view={collected:6,cards:[],tray:[]};
+    const before=player.decide(view);
+    policy.memory.paid=true;
+    const after=player.decide({...view,collected:10});
+    return JSON.stringify({before,after,original:[options.cover,options.late.revive]});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({}), {
+      'before': [-1, false],
+      'after': [0, true],
+      'original': [-1, false]
+    });
+  }, skip: skip);
+
+  test('color lookahead stops at a missing corner or an unobserved face', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {RevealBook} from './snapshot_sequence.mjs';
+globalThis.advise=message=>{
+    const {below,mode}=JSON.parse(message);
+    const book=new RevealBook([[0,false,below],[1,false,null]]);
+    const player={session:{mode},round:{id:c=>c.id},history:{prior:1}};
+    const input={cards:[{id:0,face:1,parents:[]}],tray:[],pitch:90};
+    const prediction=book.predict(player,input,0,1,[]);
+    return JSON.stringify({why:prediction.why,planned:!!prediction.next});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final empty = List<int?>.filled(4, null);
+    for (final below in [
+      empty,
+      [1, null, null, null],
+      [1, 1, 1, 1]
+    ]) {
+      expect(runtime.evaluate({'mode': 'color', 'below': below})['why'],
+          'color-reveal');
+    }
+    expect(runtime.evaluate({'mode': 'ordinary', 'below': empty})['planned'],
+        isTrue);
+    expect(
+        runtime.evaluate({
+          'mode': 'ordinary',
+          'below': [1, 1, 1, 1]
+        })['why'],
+        'unknown-face');
+  }, skip: skip);
+
+  test('manual selection is independent of automatic evidence', () {
+    final engine = create();
+    final first = view(exposed, []);
+    for (final rules in ['color', 'gold', 'ordinary', 'auto']) {
+      final result = engine.evaluate({...first, 'rules': rules});
+      expect(result['profile'], rules == 'auto' ? 'ordinary' : rules);
+      expect(result['detected'], isNull);
+      expect(result['steps'], 0);
+    }
+  }, skip: skip);
+
+  test('continuing a segment keeps its rules but a new opening starts fresh',
+      () {
+    final play = Play(create());
+    final changed = [
+      {...exposed.first, 'marked': true},
+      ...exposed.skip(1)
+    ];
+    expect(play.analyze(scan(changed), {})['profile'], 'color');
+    expect(play.analyze(scan(exposed), {'resume': true})['profile'], 'color');
+    expect(
+        play.analyze(scan(exposed), {'newRound': true})['profile'], 'ordinary');
+  }, skip: skip);
+}

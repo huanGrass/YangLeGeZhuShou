@@ -1,0 +1,483 @@
+import 'package:flutter/material.dart';
+import 'failure.dart';
+import 'preview.dart';
+import 'project_info.dart';
+import 'session.dart';
+import 'updates.dart' show appName;
+
+class AssistantHome extends StatelessWidget {
+  const AssistantHome({
+    super.key,
+    required this.running,
+    required this.starting,
+    required this.notice,
+    required this.stats,
+    required this.inventory,
+    required this.onToggle,
+    this.onResume,
+    required this.rule,
+    required this.limit,
+    required this.onRule,
+    required this.onLimit,
+    required this.onItem,
+    required this.onReset,
+    required this.onChangeSkin,
+    this.canFinish = false,
+    required this.onUpdates,
+    this.hasUpdate = false,
+    this.recovery,
+    this.desktop = false,
+    this.issue,
+    this.saving = false,
+    this.onSave,
+  });
+  final bool running, starting, hasUpdate, desktop, saving;
+  final String notice;
+  final Map<String, dynamic> stats;
+  final Map<String, bool> inventory;
+  final VoidCallback? onToggle, onSave, onResume;
+  final String rule;
+  final int limit;
+  final bool canFinish;
+  final ValueChanged<String>? onRule, onItem;
+  final ValueChanged<int> onLimit;
+  final VoidCallback? onReset, onChangeSkin;
+  final VoidCallback onUpdates;
+  final Widget? recovery;
+  final FrameIssue? issue;
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = !desktop &&
+        MediaQuery.sizeOf(context).height -
+                MediaQuery.paddingOf(context).vertical <
+            610;
+    final content = Column(mainAxisSize: MainAxisSize.min, children: [
+      _heading(context),
+      SizedBox(height: compact ? 4 : 12),
+      _launcher(compact),
+      if (issue != null) ...[const SizedBox(height: 12), _error(issue!)],
+      SizedBox(height: compact ? 8 : 14),
+      _stats(compact),
+    ]);
+    return Scaffold(
+        body: SafeArea(
+            child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: desktop ? 460 : 500),
+                    child: !desktop
+                        ? SingleChildScrollView(
+                            padding: compact
+                                ? const EdgeInsets.fromLTRB(12, 3, 12, 6)
+                                : const EdgeInsets.fromLTRB(18, 10, 18, 20),
+                            child: content)
+                        : LayoutBuilder(builder: (context, size) {
+                            final panel = SizedBox(
+                                width: size.maxWidth.clamp(350.0, 460.0),
+                                child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        16, 10, 16, 14),
+                                    child: content));
+                            return FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.topCenter,
+                                child: panel);
+                          })))));
+  }
+
+  Widget _heading(BuildContext context) => Row(children: [
+        Image.asset('assets/app_icon.png',
+            width: 36, height: 36, excludeFromSemantics: true),
+        const SizedBox(width: 10),
+        Expanded(
+            child: _fit(const Text(appName,
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19)))),
+        Badge(
+          isLabelVisible: hasUpdate,
+          child: TextButton(
+              style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8)),
+              onPressed: onUpdates,
+              child: const Text('检查更新')),
+        ),
+        const SizedBox(width: 4),
+        TextButton(
+          onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
+              builder: (_) => ProjectInfoPage(desktop: desktop))),
+          style: TextButton.styleFrom(
+              minimumSize: const Size(56, 34),
+              padding: const EdgeInsets.only(left: 11, right: 5),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              backgroundColor: mint),
+          child: const Row(mainAxisSize: MainAxisSize.min, children: [
+            Text('更多', style: TextStyle(fontWeight: FontWeight.w600)),
+            Icon(Icons.chevron_right_rounded, size: 17),
+          ]),
+        ),
+      ]);
+
+  Widget _error(FrameIssue issue) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+      decoration: BoxDecoration(
+          color: const Color(0xfffff5e8),
+          border: Border.all(color: const Color(0xffecd4b1)),
+          borderRadius: BorderRadius.circular(16)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Icon(Icons.error_outline_rounded,
+              size: 19, color: Color(0xff9e470e)),
+          const SizedBox(width: 7),
+          Expanded(
+              child: Text(issue.title,
+                  style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xff813c0c)))),
+        ]),
+        const SizedBox(height: 5),
+        Text(issue.detail,
+            style: const TextStyle(
+                fontSize: 13, height: 1.45, color: Color(0xff77471e))),
+        if (issue.frame != null) ...[
+          const SizedBox(height: 9),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 9),
+                foregroundColor: const Color(0xff7b390c),
+                side: const BorderSide(color: Color(0xffdeb580))),
+            onPressed: saving ? null : onSave,
+            icon: const Icon(Icons.save_alt_rounded, size: 18),
+            label: Text(saving ? '正在保存…' : '保存异常截图'),
+          ),
+        ],
+        if (recovery != null) ...[const SizedBox(height: 7), recovery!],
+      ]));
+
+  Widget _launcher(bool compact) {
+    final paused = onResume != null;
+    final status = starting
+        ? '等待系统授权'
+        : paused
+            ? '已暂停识别'
+            : running
+                ? '提示已启动'
+                : '等待启动';
+    final helper = notice.isNotEmpty
+        ? notice
+        : starting
+            ? '请确认悬浮窗和屏幕共享权限。'
+            : running
+                ? '等待第二关牌面。'
+                : '';
+    final button = starting
+        ? '等待授权'
+        : !running
+            ? '启动提示'
+            : desktop
+                ? '停止提示'
+                : '停止提示并结束共享';
+    return Container(
+        padding: EdgeInsets.all(compact
+            ? 11
+            : desktop
+                ? 17
+                : 20),
+        decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(desktop ? 20 : 24),
+            gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xff0f493d), Color(0xff0c342e)])),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(
+                paused
+                    ? Icons.pause_circle_outline
+                    : running
+                        ? Icons.sensors_rounded
+                        : Icons.center_focus_strong_rounded,
+                color: const Color(0xff91e7bf),
+                size: 28),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Text(status,
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: desktop || compact ? 21 : 23,
+                        fontWeight: FontWeight.bold))),
+            if (paused)
+              TextButton(
+                  onPressed: onResume,
+                  style: TextButton.styleFrom(foregroundColor: gold),
+                  child: const Text('继续识别')),
+          ]),
+          if (helper.isNotEmpty) ...[
+            SizedBox(height: compact ? 3 : 8),
+            Text(helper,
+                style: const TextStyle(
+                    fontSize: 13, height: 1.5, color: Color(0xffd2e9de))),
+          ],
+          SizedBox(
+              height: compact
+                  ? 7
+                  : desktop
+                      ? 12
+                      : 18),
+          SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                  onPressed: starting ? null : onToggle,
+                  style: FilledButton.styleFrom(
+                      backgroundColor: running ? Colors.white : gold,
+                      foregroundColor: ink,
+                      disabledBackgroundColor: mint,
+                      disabledForegroundColor: green,
+                      padding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: compact
+                              ? 9
+                              : desktop
+                                  ? 12
+                                  : 14)),
+                  icon: Icon(
+                      running ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                  label: Text(button,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, fontSize: 17)))),
+          SizedBox(height: compact ? 5 : 9),
+          const Center(
+              child: Text('仅通过画面提供选牌建议，无法保证通关。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 13, height: 1.4, color: Color(0xffc2ded3)))),
+        ]));
+  }
+
+  Widget _stats(bool compact) {
+    final intro = stats['intro'] == true;
+    final remaining = items.keys.where((k) => inventory[k] ?? true).length;
+    final hasData = !intro && stats.isNotEmpty;
+    return Container(
+        padding: compact
+            ? const EdgeInsets.fromLTRB(12, 4, 12, 2)
+            : const EdgeInsets.fromLTRB(15, 9, 15, 7),
+        decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: line),
+            borderRadius: BorderRadius.circular(desktop ? 18 : 21)),
+        child: Column(children: [
+          _statsHeader(intro),
+          Divider(height: compact ? 16 : 20, color: line),
+          _row('当前玩法', _options({...modes, 'auto': '自动'}, rule, onRule),
+              note: intro
+                  ? '跳过第一关'
+                  : rule == 'auto'
+                      ? modes[stats['profile']]
+                      : null),
+          const SizedBox(height: 6),
+          _row('牌面评分',
+              _options(const {1: '最优', 3: '前三', 110: '全部'}, limit, onLimit)),
+          const SizedBox(height: 6),
+          _row(
+              '可用道具',
+              SizedBox(
+                  height: _height,
+                  child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final e in items.entries) ...[
+                          if (e.key != items.keys.first)
+                            const SizedBox(width: 4),
+                          _item(e.key, e.value),
+                        ]
+                      ])),
+              note: hasData ? '$remaining / 4' : null),
+          Divider(
+              height: compact
+                  ? 16
+                  : desktop
+                      ? 22
+                      : 26,
+              color: line),
+          _row('地图记忆', _fit(Text(_mapSummary, style: _value))),
+          const SizedBox(height: 2),
+          _row('本地图案', _patterns()),
+        ]));
+  }
+
+  Widget _statsHeader(bool intro) {
+    final steps = stats['verifiedSteps'];
+    final bolts = stats['collected'] ?? 0;
+    return SizedBox(
+        height: _height,
+        child: Row(children: [
+          Expanded(
+              child: _fit(Row(mainAxisSize: MainAxisSize.min, children: [
+            const Text('本局统计',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+            if (!intro && steps != null) ...[
+              const SizedBox(width: 10),
+              Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                      color: mint, borderRadius: BorderRadius.circular(7)),
+                  child: Text(
+                      stats['learning'] == false
+                          ? '接入后 $steps 步'
+                          : '已走 $steps 步',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                          color: green))),
+            ],
+            if (!intro && stats['profile'] == 'gold') ...[
+              const SizedBox(width: 6),
+              const Icon(Icons.bolt_rounded,
+                  size: 18, color: Color(0xffcc7c00)),
+              Text('$bolts 张', semanticsLabel: '已收集闪电 $bolts 张', style: _value),
+            ],
+          ]))),
+          if (!intro && stats.isNotEmpty)
+            _action(canFinish ? '确认已通关' : '清空本局', onReset),
+        ]));
+  }
+
+  static const _meta = TextStyle(fontSize: 13, color: muted);
+  static const _value =
+      TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: ink);
+  double get _height => desktop ? 36 : 40;
+
+  Widget _row(String label, Widget value, {String? note}) => Row(children: [
+        SizedBox(
+            width: 66,
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              _fit(Text(label, style: _meta)),
+              if (note != null)
+                _fit(Text(note,
+                    style: const TextStyle(
+                        fontSize: 12,
+                        height: 1.15,
+                        color: green,
+                        fontWeight: FontWeight.w600))),
+            ])),
+        Expanded(child: value)
+      ]);
+
+  Widget _fit(Widget child) => FittedBox(
+      fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: child);
+
+  Widget _action(String title, VoidCallback? action) => TextButton(
+      onPressed: action,
+      style: TextButton.styleFrom(
+          foregroundColor: green,
+          padding: const EdgeInsets.symmetric(horizontal: 5),
+          minimumSize: Size(0, _height),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+      child: Text(title,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)));
+
+  Widget _options<T>(
+          Map<T, String> choices, T selected, ValueChanged<T>? change) =>
+      Container(
+        height: _height,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+            color: const Color(0xfff2f5f1),
+            borderRadius: BorderRadius.circular(10)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final e in choices.entries)
+            Expanded(
+                child: Semantics(
+                    selected: e.key == selected,
+                    child: TextButton(
+                      style: _button(
+                          e.key == selected ? green : Colors.transparent),
+                      onPressed: change == null
+                          ? null
+                          : () {
+                              if (e.key != selected) change(e.key);
+                            },
+                      child: _fit(Text(e.value,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color:
+                                  e.key == selected ? Colors.white : muted))),
+                    ))),
+        ]),
+      );
+
+  ButtonStyle _button(Color fill) => TextButton.styleFrom(
+      minimumSize: Size.zero,
+      padding: EdgeInsets.zero,
+      backgroundColor: fill,
+      disabledBackgroundColor: fill,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)));
+
+  Widget _item(String key, String title) {
+    final available = inventory[key] ?? true;
+    return Expanded(
+        child: Semantics(
+            checked: available,
+            child: TextButton(
+              style: _button(available ? mint : const Color(0xfff1f2ef)),
+              onPressed: onItem == null ? null : () => onItem!(key),
+              child: _fit(Row(mainAxisSize: MainAxisSize.min, children: [
+                if (available)
+                  const Icon(Icons.check_rounded, size: 14, color: green),
+                Text(title,
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: available ? green : muted,
+                        decoration:
+                            available ? null : TextDecoration.lineThrough))
+              ])),
+            )));
+  }
+
+  String get _mapSummary {
+    if (stats['intro'] == true || stats.isEmpty) return '从第二关开局开始记录';
+    if (stats['outOfSync'] == true) return '已保留上次确认的记录';
+    if (stats['learning'] == false) return '中途接入，本局不记录地图';
+    if (stats['known'] == null) return '等待识别';
+    final prefix = stats['paid'] == true
+        ? '领奖前'
+        : stats['complete'] == true
+            ? '已记全'
+            : stats['matched'] == true
+                ? '同图已记'
+                : '已记';
+    return '$prefix ${stats['known']} 个牌位';
+  }
+
+  Widget _patterns() {
+    final count = stats['patterns'] as int?;
+    return Row(children: [
+      Expanded(
+          child: LayoutBuilder(
+              builder: (_, size) => Row(children: [
+                    ConstrainedBox(
+                        constraints:
+                            BoxConstraints(maxWidth: size.maxWidth * .60),
+                        child: _fit(Text(count == null ? '未读取' : '$count / 16',
+                            style: _value))),
+                    const SizedBox(width: 7),
+                    Expanded(
+                        child: LinearProgressIndicator(
+                            value: (count ?? 0) / 16,
+                            borderRadius: BorderRadius.circular(5),
+                            minHeight: 5,
+                            color: green,
+                            backgroundColor: line)),
+                  ]))),
+      const SizedBox(width: 6),
+      _action('更换图案包', onChangeSkin)
+    ]);
+  }
+}

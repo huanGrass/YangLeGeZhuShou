@@ -1,0 +1,117 @@
+// Keep one verified game per panel. The player alone operates the game.
+import {HintSession} from './screen_hint_session.mjs';
+import {ManualHistory,isOpening,matchesOpening} from './screen_learning.mjs';
+
+const folder='maps';
+let game=null, partial=null;
+function newOpening(input) {
+    if (!isOpening(input)) return false;
+    const last=(partial??game)?.frame?.view;
+    if (!last) return true;
+    // An ordinary triple can empty the tray. Only switch automatically on a
+    // clear board replacement (such as the introduction to level two).
+    const tops=last.cards.filter(c=>!c.parents.length && !c.reserve);
+    const ready=input.cards.filter(c=>!c.parents.length);
+    if (tops.length<=1 && last.tray.length===2 && ready.length>2) return true;
+    const survivors=tops.filter(c=>ready.some(n=>n.face===c.face &&
+        Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<input.pitch*.12));
+    // A gap can expose several new tops at once. If most of the previous
+    // surface is still here, an empty tray alone cannot establish a new game.
+    return ready.length>tops.length+2 && survivors.length*2<tops.length;
+}
+
+// Empty trays are common after a triple. A settled, untouched opening
+// replaced by a substantially larger layout with almost no common sites
+// is a level change, even when the tutorial's final picks were not observed.
+function replacedOpening(last,input) {
+    const prev=last?.frame?.view;
+    if(!prev || last.steps!==0 || !isOpening(prev) || !isOpening(input) ||
+       input.spent?.length || last.repeatChoices?.length)return false;
+    const before=prev.cards.filter(c=>!c.parents.length);
+    const after=input.cards.filter(c=>!c.parents.length);
+    if(after.length<Math.max(before.length+5,before.length*1.6))return false;
+    const overlap=before.filter(c=>after.some(n=>
+        Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<input.pitch*.2));
+    return overlap.length*2<before.length;
+}
+
+// Only after a scene change and a failed legal continuation. A replay can
+// have exactly the same number of tops as the previous game, or even fewer.
+function restartedAfterExit(last,input) {
+    const prev=last?.frame?.view;
+    if(!input.returned || !prev || !isOpening(input) || input.spent?.length ||
+       last.repeatChoices?.length || last.history?.pendingReveal) return false;
+    const before=prev.cards.filter(c=>!c.parents.length && !c.reserve);
+    const after=input.cards.filter(c=>!c.parents.length);
+    const sameSite=(c,p)=>Math.max(Math.abs(c.x-p.x),Math.abs(c.y-p.y))<input.pitch*.15;
+    const shared=after.filter(c=>before.some(p=>p.face===c.face && sameSite(c,p)));
+    if(shared.length*4>=Math.min(before.length,after.length))return false;
+    // A long pause can also lead to a nearly empty endgame. Prefer the
+    // actual opening geometry. For a different map, require a large,
+    // distinct layout, not a shuffle of the surviving sites.
+    if(matchesOpening(last.history?.anchor,input))return true;
+    if(after.length<Math.max(12,before.length*.75) ||
+       new Set(after.map(c=>c.face)).size<4)return false;
+    const overlap=after.filter(c=>before.some(p=>sameSite(c,p)));
+    return overlap.length*4<Math.min(before.length,after.length);
+}
+
+function recommend(input,Session) {
+    if (input.victory) {
+        const result=!partial && game?.finish();
+        game=partial=null;
+        return result || {complete:false};
+    }
+    if ('layout' in input) throw Error('截图评分不接受外部地图');
+    if (game) {
+        const result=game.acceptSequence?.(input)??game.advise(input);
+        if (result) {
+            partial=null;
+            return result;
+        }
+    } else if (partial?.retry) {
+        const result=partial.advise(input);
+        if (result) return result;
+    }
+    // An unchanged empty tray alone cannot distinguish a late animation
+    // from a replay. Keep the last verified still until a confirmed opening.
+    const last=game??partial;
+    if (restartedAfterExit(last,input) ||
+        (newOpening(input) && (!last?.retry || last.frame?.view.tray.length ||
+                              replacedOpening(last,input)))) {
+        if(last){
+            input.items={revive:true,move_out:true,undo:true,shuffle:true};
+            input.undoFace=null;
+            input.pendingShuffle=false;
+            input.spent=[];
+            input.colorFaces=[...new Set(input.cards.filter(c=>c.marked && !c.parents.length)
+                .map(c=>c.face))].sort((a,b)=>a-b);
+        }
+        const history=new ManualHistory(folder,input);
+        game=new Session(input,history);
+        partial=null;
+        const result=game.advise(input);
+        return last ? {...result,newOpening:true} : result;
+    }
+    // A gap or an ambiguous transition must not advance the last verified
+    // board. A later observation may still identify the missing action.
+    if (last?.retry) return last.retry(input);
+    let result=partial?.advise(input);
+    if (!result) {
+        partial=new Session(input);
+        result=partial.advise(input);
+    }
+    return {...result,outOfSync:!!game,verifiedSteps:game?.steps??result.steps};
+}
+
+export function createRunner(Session) {
+    const log=new Session.Checkpoint(folder,Session);
+    return input=>{
+        const restored=!game && !partial && log.restore(input);
+        if(restored)game=restored;
+        const result=recommend(input,Session);
+        log.record(game,input,result);
+        if(restored)result.restoredItems={...input.items};
+        return result;
+    };
+}

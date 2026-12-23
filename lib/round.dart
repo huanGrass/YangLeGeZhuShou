@@ -1,0 +1,335 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'bindings.dart';
+
+Uint8List _patterns(String hex) {
+  final data = Uint8List(hex.length ~/ 2);
+  int value(int c) => c <= 57 ? c - 48 : c - 87;
+  for (int i = 0; i < data.length; i++) {
+    data[i] =
+        value(hex.codeUnitAt(2 * i)) * 16 + value(hex.codeUnitAt(2 * i + 1));
+  }
+  return data;
+}
+
+class Tile {
+  Tile(List<dynamic> v)
+      : x = v[0],
+        y = v[1],
+        size = v[2],
+        face = v[3],
+        score = v[4];
+  final int x, y, size, face;
+  num? score;
+}
+
+class Board {
+  Board(Map<String, dynamic> json, {this.client = 0, this.capturedAt = 0})
+      : width = json['w'],
+        height = json['h'],
+        left = json['left'] ?? 0,
+        playWidth = json['playWidth'] ?? json['w'],
+        trayWidth = json['trayWidth'] ?? 0,
+        limited = json['limited'] == true,
+        failedSlot = json['failedSlot'] ?? 0,
+        reason = json['reason'] ?? '',
+        found = json['found'] ?? 0,
+        filled = json['filled'] ?? 0,
+        trayY = json['trayY'],
+        error = json['error'],
+        offBoard = json['offBoard'] == true,
+        pitch = json['pitch'] ?? 0,
+        unlinkedCount = (json['unlinked'] as List?)?.length ?? 0,
+        observed = [
+          for (final c in json['observed'] ?? const [])
+            Map<String, dynamic>.from(c)
+        ],
+        boltSlots = List<int>.from(json['boltSlots'] ?? const []),
+        buttons = List<int>.from(json['buttons'] ?? const []),
+        hand = List<int>.from(json['hand']),
+        patterns = _patterns(json['patterns'] ?? ''),
+        slots = [for (final v in json['slots'] ?? const []) List<int>.from(v)],
+        tiles = [for (final v in json['cards']) Tile(v)] {
+    final order = json['order'];
+    if (order is List && order.isNotEmpty) _pick = _validPick(order.first);
+  }
+  // Only live Windows captures carry a client and a foreground timestamp.
+  // Neither is serialized into map memory or diagnostics.
+  final int client, capturedAt;
+  final int width, height, trayY, pitch;
+  final int left, playWidth, trayWidth, failedSlot, found, filled;
+  final bool limited, offBoard;
+  final String reason;
+  final List<int> buttons, boltSlots;
+  // A recognized fragment with no confirmed covering tile must never
+  // become an actionable card or a source of new template IDs.
+  final int unlinkedCount;
+  final List<Map<String, dynamic>> observed;
+  Map<String, dynamic> advice = {};
+  int? _pick;
+  int? _validPick(Object? index) =>
+      index is int && index >= 0 && index < tiles.length ? index : null;
+
+  void apply(Map<String, dynamic> result) {
+    advice = result;
+    _pick = result['outOfSync'] == true ||
+            result['intro'] == true ||
+            result['item'] != null
+        ? null
+        : _validPick(result['index']);
+    final scores = result['scores'] as List?;
+    for (int i = 0; i < tiles.length; i++) {
+      final v = scores != null && i < scores.length ? scores[i] : null;
+      tiles[i].score = v is num && v.isFinite ? v : null;
+    }
+  }
+
+  final List<int> hand;
+  final Uint8List patterns;
+  final List<List<int>> slots;
+  final List<Tile> tiles;
+  final String error;
+  bool get valid => error.isEmpty && tiles.isNotEmpty;
+  // Use offsets in tile widths, not window pixels or the user's artwork.
+  // The tutorial can have separated columns or short, touching rows.
+  bool introductory({bool alreadyWaiting = false}) {
+    if (!valid ||
+        pitch <= 0 ||
+        tiles.length > 9 ||
+        observed.any((c) =>
+            c['reserve'] == true ||
+            c['blind'] == true ||
+            c['marked'] == true ||
+            c.containsKey('gold'))) return false;
+
+    final center = left + playWidth / 2;
+    final points = [
+      for (final tile in tiles)
+        ((tile.x - center) / pitch, (trayY - tile.y) / pitch)
+    ];
+    if (points.any((p) => p.$1.abs() > 2.22 || p.$2 < 3.65 || p.$2 > 8.65))
+      return false;
+    // Previously covered halves of the same stacks can become playable.
+    if (alreadyWaiting) return true;
+    if (tiles.length < 5) return false;
+
+    final columns = <int>{};
+    final rows = <int>{};
+    bool columnsMatch = true;
+    for (final (x, y) in points) {
+      final column = (x / 1.48).round();
+      final row = y < 5
+          ? 0
+          : y < 7
+              ? 1
+              : 2;
+      if ((x - column * 1.48).abs() > .18 ||
+          (y - [4.29, 5.88, 7.84][row]).abs() > .65) columnsMatch = false;
+      columns.add(column);
+      rows.add(row);
+    }
+    if (columnsMatch && columns.length == 3 && rows.length >= 2) return true;
+
+    // A sparse endgame is not enough. Require a centered, symmetric opening
+    // with distinct upper/lower groups and only a few kinds of ordinary tiles.
+    if (hand.isNotEmpty || tiles.map((t) => t.face).toSet().length > 4)
+      return false;
+    final upper = points.where((p) => p.$2 >= 7).toList();
+    final lower = points.where((p) => p.$2 < 7).toList();
+    if (upper.length < 2 ||
+        lower.length < 2 ||
+        !upper.any((p) => p.$1.abs() > 1.3) ||
+        !lower.any((p) => p.$1.abs() < .2)) return false;
+    for (final group in [upper, lower]) {
+      if (group.any((p) =>
+          (p.$2 - group.first.$2).abs() > .2 ||
+          !group.any((q) => (q.$1 + p.$1).abs() < .2))) return false;
+    }
+    return upper.first.$2 - lower.first.$2 >= 1.4;
+  }
+
+  Tile? get best => _pick == null ? null : tiles[_pick!];
+
+  // Round state stores only the confirmed board. Each scan is classified
+  // independently, including frames read after changing a skin.
+  ({List<int> hand, List<Tile> gone})? changesFrom(Board prior) {
+    if (!valid || !prior.valid) return null;
+    List<int>? ids;
+    if (identical(this, prior)) return (hand: hand, gone: <Tile>[]);
+    if (patterns.isNotEmpty || prior.patterns.isNotEmpty) {
+      ids = matchPatterns(prior.patterns, patterns);
+      if (ids == null) return null;
+      final previousIds = {...prior.hand, for (final t in prior.tiles) t.face};
+      if (!ids.any(previousIds.contains)) return null;
+    }
+    int inPrior(int id) => ids == null ? id : ids[id];
+    // Positions are relative to the tray. Title bars can change between frames.
+    final k = playWidth / prior.playWidth;
+    final gone = <Tile>[];
+    for (final old in prior.tiles) {
+      if (!tiles.any((t) =>
+          inPrior(t.face) == old.face &&
+          (t.x - left - (old.x - prior.left) * k).abs() < t.size * .22 &&
+          ((t.y - trayY) - (old.y - prior.trayY) * k).abs() < t.size * .22)) {
+        gone.add(old);
+      }
+    }
+    return (hand: hand.map(inPrior).toList(), gone: gone);
+  }
+
+  bool sameAs(Board other) {
+    // Stability is stricter than tracking a move. A resized preview must
+    // refresh even when it still describes the same game position.
+    if (!valid ||
+        !other.valid ||
+        client != other.client ||
+        width != other.width ||
+        height != other.height ||
+        left != other.left ||
+        playWidth != other.playWidth ||
+        (trayY - other.trayY).abs() > 2 ||
+        (pitch - other.pitch).abs() > 1 ||
+        buttons.join(',') != other.buttons.join(',') ||
+        boltSlots.join(',') != other.boltSlots.join(',') ||
+        observed.length != other.observed.length ||
+        tiles.length != other.tiles.length ||
+        hand.length != other.hand.length) return false;
+    List<int>? ids;
+    if (patterns.isNotEmpty || other.patterns.isNotEmpty) {
+      ids = matchPatterns(other.patterns, patterns);
+      if (ids == null) return false;
+    }
+    int aligned(int face) => ids == null ? face : ids[face];
+    for (int i = 0; i < hand.length; i++) {
+      if (aligned(hand[i]) != other.hand[i]) return false;
+    }
+    final tolerance = (pitch * .055).clamp(1.0, 3.0);
+    // Use a bijection so two identical faces cannot explain one old tile.
+    // Native observations start with the visible cards, in tile order.
+    final indices = <int>[];
+    final used = <int>{};
+    for (int i = 0; i < tiles.length; i++) {
+      final t = tiles[i];
+      final j = other.tiles.indexWhere((o) =>
+          aligned(t.face) == o.face &&
+          (o.x - t.x).abs() <= tolerance &&
+          (o.y - t.y).abs() <= tolerance &&
+          (o.size - t.size).abs() <= 1);
+      if (j < 0 || !used.add(j)) return false;
+      indices.add(j);
+    }
+    if (observed.isEmpty) return true;
+    if (observed.length < tiles.length) return false;
+    for (int i = tiles.length; i < observed.length; i++) {
+      final c = observed[i];
+      final j = other.observed.indexWhere(
+          (o) =>
+              aligned(c['face']) == o['face'] &&
+              (o['x'] - c['x']).abs() <= tolerance &&
+              (o['y'] - c['y']).abs() <= tolerance,
+          tiles.length);
+      if (j < 0 || !used.add(j)) return false;
+      indices.add(j);
+    }
+    for (int i = 0; i < observed.length; i++) {
+      final c = observed[i], o = other.observed[indices[i]];
+      for (final key in const ['gold', 'marked', 'blind', 'reserve']) {
+        if (c[key] != o[key]) return false;
+      }
+      for (final key in const ['rim', 'stack']) {
+        if (c[key] != o[key] && jsonEncode(c[key]) != jsonEncode(o[key]))
+          return false;
+      }
+      final parents = List<int>.from(c['parents'] ?? const []);
+      if (parents.any((p) => p < 0 || p >= indices.length) ||
+          !sameHand([for (final p in parents) indices[p]],
+              List<int>.from(o['parents'] ?? const []))) return false;
+    }
+    return true;
+  }
+
+  List<int> ranked(int limit) {
+    final pick = _pick;
+    if (pick == null || limit < 1) return [];
+    if (limit == 1) return [pick];
+    final ids = [
+      for (int i = 0; i < tiles.length; i++)
+        if (i != pick && tiles[i].score != null) i
+    ];
+    ids.sort((a, b) {
+      final c = tiles[b].score!.compareTo(tiles[a].score!);
+      return c == 0 ? a.compareTo(b) : c;
+    });
+    return [pick, ...ids.take(limit - 1)];
+  }
+}
+
+bool sameHand(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  final left = [...a]..sort(), right = [...b]..sort();
+  for (int i = 0; i < a.length; i++) {
+    if (left[i] != right[i]) return false;
+  }
+  return true;
+}
+
+// Validate a short gap without assuming the user followed the recommendation.
+// Only report the count. The order of simultaneous removals may be ambiguous.
+bool reachable(List<int> hand, List<int> picks, List<int> target) {
+  if (picks.isEmpty) return sameHand(hand, target);
+  for (final f in picks.toSet()) {
+    final next = [...hand, f];
+    if (next.where((v) => v == f).length == 3) next.removeWhere((v) => v == f);
+    if (next.length >= 7) continue;
+    if (reachable(next, [...picks]..remove(f), target)) return true;
+  }
+  return false;
+}
+
+class Round {
+  Board? _last;
+  int steps = 0;
+  String note = '等待第一张牌面';
+  void reset() {
+    _last = null;
+    steps = 0;
+    note = '等待第一张牌面';
+  }
+
+  void accept(Board board) {
+    if (!board.valid) return;
+    final old = _last;
+    if (old == null) {
+      _last = board;
+      note = '已记录起点';
+      return;
+    }
+    final diff = board.changesFrom(old);
+    if (diff != null &&
+        diff.gone.isEmpty &&
+        board.tiles.length == old.tiles.length &&
+        sameHand(diff.hand, old.hand)) {
+      if (uncertain) note = '已重新核对';
+      return;
+    }
+    if (diff != null &&
+        diff.gone.isNotEmpty &&
+        diff.gone.length <= 5 &&
+        reachable(old.hand, diff.gone.map((t) => t.face).toList(), diff.hand)) {
+      steps += diff.gone.length;
+      note = diff.gone.length == 1 ? '已核对上一步' : '已补记 ${diff.gone.length} 步';
+      _last = board;
+    } else {
+      note = '变化无法核对，保留已确认步数';
+    }
+  }
+
+  // Explicitly continue from the visible position without inventing history.
+  void resume(Board frame) {
+    if (!frame.valid) return;
+    _last = frame;
+    note = '已从当前牌面接续';
+  }
+
+  bool get uncertain => note.startsWith('变化无法');
+}

@@ -1,0 +1,458 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'failure.dart' show images;
+import 'preview.dart' show ink, green, muted, line, mint;
+import 'project_link.dart';
+import 'updates.dart';
+
+const _gift = 'assets/wechat-appreciation.jpg';
+const _qqGroup = '729752949';
+
+class ProjectInfoPage extends StatelessWidget {
+  const ProjectInfoPage({
+    super.key,
+    required this.desktop,
+    this.openLink = openProjectLink,
+    this.qqGroup = _qqGroup,
+  });
+
+  final bool desktop;
+  final Future<void> Function(String) openLink;
+  final String qqGroup;
+
+  Future<void> _copyGroup(BuildContext context) async {
+    var message = '群号已复制，请在 QQ 中搜索群聊';
+    try {
+      await Clipboard.setData(ClipboardData(text: qqGroup));
+    } on PlatformException {
+      message = '复制失败，请在 QQ 中搜索群号 $qqGroup';
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _visit(BuildContext context, String path) async {
+    try {
+      await openLink(path);
+    } catch (_) {
+      if (context.mounted) await showProjectUrl(context, '$projectUrl$path');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tight = MediaQuery.sizeOf(context).height -
+            MediaQuery.paddingOf(context).vertical <
+        620;
+    final gap = SizedBox(height: tight ? 12 : 16);
+    return _Page('项目信息', [
+      _identity(tight),
+      gap,
+      _Menu([
+        _Link(Icons.history_rounded, '版本说明', () => _notes(context)),
+        _Link(Icons.language_rounded, '项目主页', () => _visit(context, ''),
+            detail: 'GitHub', trailing: Icons.north_east_rounded),
+        if (qqGroup.isNotEmpty)
+          _Link(Icons.groups_outlined, 'QQ 群', () => _copyGroup(context),
+              subtitle: '反馈问题或建议',
+              detail: qqGroup,
+              trailing: Icons.copy_rounded,
+              hint: '复制群号'),
+      ]),
+      // A checkout without the optional, private JPEG has no donation UI.
+      Image.asset(_gift,
+          excludeFromSemantics: true,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          frameBuilder: (context, image, frame, _) => frame == null
+              ? const SizedBox.shrink()
+              : Column(children: [
+                  gap,
+                  _SupportCard(image: image, desktop: desktop, tight: tight),
+                ])),
+    ]);
+  }
+
+  Widget _identity(bool tight) {
+    final size = tight ? 60.0 : 70.0;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xff135541), Color(0xff0b372f)])),
+      child: Stack(alignment: Alignment.centerLeft, children: [
+        for (final offset in [0.0, 19.0, 38.0])
+          Positioned(
+              right: -38 + offset,
+              top: -24 - offset * .55,
+              child: Transform.rotate(
+                  angle: .38,
+                  child: Container(
+                      width: 102,
+                      height: 102,
+                      decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(26),
+                          border: Border.all(
+                              color: const Color(0x2095eabe), width: 1.6))))),
+        Padding(
+          padding: EdgeInsets.all(tight ? 16 : 20),
+          child: Row(children: [
+            Image.asset('assets/app_icon.png',
+                width: size, height: size, excludeFromSemantics: true),
+            const SizedBox(width: 14),
+            Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(appName,
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 21,
+                              fontWeight: FontWeight.w800))),
+                  const SizedBox(height: 6),
+                  Wrap(
+                      spacing: 10,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Text('huanGrass',
+                            style: TextStyle(
+                                color: Color(0xffceecdd), fontSize: 14)),
+                        Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                                color: const Color(0x22d0ffe7),
+                                borderRadius: BorderRadius.circular(6)),
+                            child: const Text('v$appVersion',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xffe3f9eb),
+                                    fontWeight: FontWeight.w600))),
+                      ]),
+                ])),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+class _Page extends StatelessWidget {
+  const _Page(this.title, this.children);
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final tight = MediaQuery.sizeOf(context).width < 360;
+    return CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.maybePop(context),
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+              body: SafeArea(
+                  child: Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 500),
+                          child: Column(children: [
+                            SizedBox(
+                                height: 54,
+                                child: NavigationToolbar(
+                                    leading: TextButton.icon(
+                                        onPressed: () =>
+                                            Navigator.maybePop(context),
+                                        icon: const Icon(
+                                            Icons.arrow_back_ios_new_rounded,
+                                            size: 16),
+                                        label: const Text('返回')),
+                                    middle: Text(title,
+                                        style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w700)))),
+                            Expanded(
+                                child: ListView(
+                                    padding: EdgeInsets.fromLTRB(
+                                        tight ? 12 : 16,
+                                        6,
+                                        tight ? 12 : 16,
+                                        16),
+                                    children: children)),
+                          ]))))),
+        ));
+  }
+}
+
+class _Menu extends StatelessWidget {
+  const _Menu(this.links);
+  final List<_Link> links;
+
+  @override
+  Widget build(BuildContext context) => Material(
+      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: line)),
+      child: Column(children: [
+        for (final link in links) ...[
+          if (link != links.first)
+            const Divider(height: 1, indent: 58, endIndent: 16, color: line),
+          link,
+        ],
+      ]));
+}
+
+class _Link extends StatelessWidget {
+  const _Link(this.icon, this.title, this.action,
+      {this.subtitle,
+      this.detail,
+      this.trailing = Icons.chevron_right_rounded,
+      this.hint});
+  final IconData icon;
+  final String title;
+  final VoidCallback action;
+  final String? subtitle, detail;
+  final IconData trailing;
+  final String? hint;
+
+  @override
+  Widget build(BuildContext context) {
+    final height = MediaQuery.sizeOf(context).height < 620 ? 52.0 : 60.0;
+    return InkWell(
+        onTap: action,
+        child: Container(
+            constraints: BoxConstraints(minHeight: height),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
+            child: Row(children: [
+              Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                      color: mint, borderRadius: BorderRadius.circular(10)),
+                  child: Icon(icon, size: 19, color: green)),
+              const SizedBox(width: 11),
+              Expanded(
+                  child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                    Text(title,
+                        style: const TextStyle(
+                            color: ink,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 15)),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(subtitle!,
+                          style: const TextStyle(color: muted, fontSize: 12)),
+                    ],
+                  ])),
+              if (detail != null)
+                Text(detail!,
+                    style: const TextStyle(color: muted, fontSize: 13)),
+              const SizedBox(width: 6),
+              Icon(trailing,
+                  color: muted,
+                  semanticLabel: hint,
+                  size: trailing == Icons.chevron_right_rounded ? 21 : 17),
+            ])));
+  }
+}
+
+void _push(BuildContext context, String title, List<Widget> children) {
+  Navigator.push<void>(
+      context, MaterialPageRoute(builder: (_) => _Page(title, children)));
+}
+
+void _notes(BuildContext context) {
+  const history = [
+    (
+      '1.0.0',
+      '羊了个助手首版。支持 Windows 和安卓，从第二关开始用金框标出下一张推荐牌。支持普通、闪电和变色玩法，可学习自定义图案和地图结构。'
+    ),
+  ];
+  _push(context, '版本说明', [
+    for (final (version, note) in history)
+      Padding(
+          padding: const EdgeInsets.only(bottom: 20, left: 5, right: 5),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('v$version${version == appVersion ? '  ·  当前版本' : ''}',
+                style: const TextStyle(
+                    fontWeight: FontWeight.w700, fontSize: 16, color: green)),
+            const SizedBox(height: 6),
+            Text(note, style: const TextStyle(fontSize: 14, height: 1.65)),
+          ])),
+  ]);
+}
+
+// Display the square inside the original 1152 px WeChat poster. Only the
+// viewport changes. Saving to the phone always uses the original JPEG.
+Widget _code(Widget image, double size) => SizedBox.square(
+    dimension: size,
+    child: ClipRect(
+        child: FittedBox(
+      child: SizedBox.square(
+          dimension: 502,
+          child: Stack(children: [
+            Positioned(
+                left: -325, top: -190, width: 1152, height: 1152, child: image),
+          ])),
+    )));
+
+class _SupportCard extends StatelessWidget {
+  const _SupportCard(
+      {required this.image, required this.desktop, required this.tight});
+  final Widget image;
+  final bool desktop, tight;
+
+  @override
+  Widget build(BuildContext context) {
+    const brown = Color(0xff684212);
+    return Material(
+        clipBehavior: Clip.antiAlias,
+        color: const Color(0xfffff7e3),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: const BorderSide(color: Color(0xffeddfbd))),
+        child: InkWell(
+          onTap: () => showDialog<void>(
+              context: context, builder: (_) => _GiftDialog(desktop: desktop)),
+          child: Padding(
+              padding: EdgeInsets.all(tight ? 14 : 18),
+              child: Row(children: [
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      const Row(children: [
+                        Icon(Icons.favorite_rounded,
+                            size: 19, color: Color(0xffd27831)),
+                        SizedBox(width: 6),
+                        Flexible(
+                            child: Text('支持作者',
+                                style: TextStyle(
+                                    fontSize: 16,
+                                    color: brown,
+                                    fontWeight: FontWeight.w700))),
+                      ]),
+                      const SizedBox(height: 5),
+                      const Text('免费开源，赞赏随心。',
+                          style: TextStyle(
+                              fontSize: 13,
+                              color: Color(0xff846338),
+                              height: 1.5)),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                            color: const Color(0xffffe5a1),
+                            borderRadius: BorderRadius.circular(10)),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.zoom_in_rounded,
+                              size: 18, color: brown),
+                          const SizedBox(width: 4),
+                          Flexible(
+                              child: Text(desktop ? '放大赞赏码' : '查看赞赏码',
+                                  style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: brown))),
+                        ]),
+                      ),
+                    ])),
+                const SizedBox(width: 8),
+                Container(
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14)),
+                    child: _code(image, tight ? 90 : 106)),
+              ])),
+        ));
+  }
+}
+
+class _GiftDialog extends StatefulWidget {
+  const _GiftDialog({required this.desktop});
+  final bool desktop;
+  @override
+  State<_GiftDialog> createState() => _GiftDialogState();
+}
+
+class _GiftDialogState extends State<_GiftDialog> {
+  bool _saving = false;
+  String? _message;
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      final data = await rootBundle.load(_gift);
+      final where = await images.invokeMethod<String>('saveImage', {
+        'name': 'tile-appreciation.jpg',
+        'bytes':
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      });
+      _message = where == null ? null : '已保存到$where';
+    } catch (_) {
+      _message = '保存失败，请重试或手动截图。';
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+      insetPadding: const EdgeInsets.all(18),
+      backgroundColor: Colors.white,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 352),
+        child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Row(children: [
+                const Expanded(
+                    child: Text('微信赞赏',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 18))),
+                IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded)),
+              ]),
+              const SizedBox(height: 6),
+              _code(Image.asset(_gift, semanticLabel: '微信赞赏码'), 268),
+              const SizedBox(height: 16),
+              Text(
+                  _message ??
+                      (widget.desktop
+                          ? '用微信扫一扫，感谢你的支持！'
+                          : '保存后，打开微信扫一扫，从相册选择图片。'),
+                  textAlign: TextAlign.center,
+                  style:
+                      const TextStyle(color: muted, fontSize: 14, height: 1.5)),
+              if (!widget.desktop) ...[
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                    onPressed: _saving ? null : _save,
+                    style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 12)),
+                    icon: const Icon(Icons.save_alt_rounded, size: 19),
+                    label: Text(_saving ? '正在保存…' : '保存到相册')),
+              ]
+            ])),
+      ));
+}
