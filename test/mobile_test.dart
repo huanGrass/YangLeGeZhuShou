@@ -20,6 +20,25 @@ Board sample() => Board({
     });
 
 void main() {
+  test(
+      'Android watches unranked tiles and all tray slots, excluding the header',
+      () {
+    final b = sample()..apply({'index': 1});
+    final areas = mobileWatchAreas(b);
+    bool watches(int x, int y) =>
+        areas.any((r) => x >= r[0] && y >= r[1] && x < r[2] && y < r[3]);
+    for (final t in b.tiles) {
+      expect(watches(t.x, t.y), isTrue);
+    }
+    for (final x in [90, 450, 810]) {
+      expect(watches(x, b.trayY + 57), isTrue);
+    }
+    expect(watches(125, 315), isFalse);
+    expect(watches(880, 600), isFalse);
+    b.tiles.clear();
+    expect(mobileWatchAreas(b), isEmpty);
+  });
+
   test('the app disclaimer stays out of Android game hints', () {
     final b = sample()..apply({'index': 1});
     final normal = mobileHints(b, 1);

@@ -31,6 +31,16 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
     }
 
     private val focus = marks.firstOrNull { it.kind == "first" }
+    // Capture pixels for frame comparisons, physical pixels for window placement.
+    // Empty on uncertain boards, where the whole display must still be watched.
+    private val watch = (data["watch"] as? List<*>).orEmpty().map {
+        val r = it as List<*>
+        Rect(r[0] as Int, r[1] as Int, r[2] as Int, r[3] as Int)
+    }
+    val screenAreas = watch.map {
+        Rect(it.left * screenW / w, it.top * screenH / h,
+            it.right * screenW / w, it.bottom * screenH / h)
+    }
     private val origin = IntArray(2)
     private val rect = RectF()
     private val rotation = Matrix()
@@ -75,8 +85,10 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
 
     fun hide() { windows.removeViewImmediate(this) }
 
-    // Ignore our strokes on display captures, but keep sampling the face and tray.
-    fun covers(x: Int, y: Int): Boolean {
+    // Ignore unrelated animation as well as our own strokes. Keep sampling
+    // the face inside the ring and the other cards, regardless of score mode.
+    fun ignoreChange(x: Int, y: Int): Boolean {
+        if (watch.isNotEmpty() && watch.none { it.contains(x, y) }) return true
         if (tip.isNotEmpty() && abs(y - tipY) < w * .05f) return true
         return marks.any {
             val dx = (x - it.x) / it.size

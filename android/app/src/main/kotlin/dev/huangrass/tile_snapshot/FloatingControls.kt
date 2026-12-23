@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -35,6 +36,7 @@ internal class FloatingControls(
     private val mint = Color.rgb(141, 235, 194)
     private val gold = Color.rgb(255, 212, 95)
     private val origin = IntArray(2)
+    var boardAreas: List<Rect> = emptyList()
     private var paused = false
     private var compact = false
     var touching = false
@@ -225,10 +227,13 @@ internal class FloatingControls(
     // must never leave an invisible button.
     private val restore = Runnable { restoreAfterFrame() }
     val visible get() = shown && alpha > 0f
+    val needsCleanFrame get() = visible && (!compact || expanded ||
+        boardAreas.isEmpty() || boardAreas.any { overlaps(it) })
 
     fun clearForFrame() {
         if (!shown || touching) return
         if (expanded) expand(false)
+        if (!needsCleanFrame) return
         alpha = 0f
         removeCallbacks(restore)
         postDelayed(restore, 450)
@@ -239,7 +244,18 @@ internal class FloatingControls(
         alpha = 1f
     }
 
-    fun locate() { getLocationOnScreen(origin) }
+    private fun overlaps(area: Rect) = area.intersects(
+        origin[0], origin[1], origin[0] + width, origin[1] + height)
+
+    fun locate() {
+        getLocationOnScreen(origin)
+        if (!compact || interacting || params.y == 0) return
+        // If dragged onto a tray slot or edge tile, dock just above it.
+        // Use the actual window origin, which includes the system bar inset.
+        val top = boardAreas.filter(::overlaps).minOfOrNull { it.top } ?: return
+        params.y = maxOf(0, params.y - (origin[1] + height + pad - top))
+        updateWindow()
+    }
 
     fun covers(x: Int, y: Int): Boolean {
         if (!shown) return false

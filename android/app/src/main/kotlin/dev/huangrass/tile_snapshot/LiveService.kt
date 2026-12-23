@@ -314,7 +314,7 @@ class LiveService : Service() {
             scanning = true
             issueAfter = SystemClock.uptimeMillis() + 1000
             val version = revision
-            val hasControls = controls?.visible == true
+            val obstructed = controls?.needsCleanFrame == true
             // Restore immediately after acquisition, before the planner runs.
             controls?.restoreAfterFrame()
             handedOff = true
@@ -332,7 +332,7 @@ class LiveService : Service() {
                         !serialized.isNullOrEmpty() && !serialized.startsWith("{\"error\":\"\"") -> 520L
                         else -> 160L
                     }
-                    main.postDelayed({ deliver(version, serialized, hasControls) }, wait)
+                    main.postDelayed({ deliver(version, serialized, obstructed) }, wait)
                 }
             }
         } catch (_: Exception) { finishSession("读取屏幕失败，请重新启动。") }
@@ -360,7 +360,7 @@ class LiveService : Service() {
                     if ((abs(Color.red(p) - Color.red(q)) > 32 ||
                         abs(Color.green(p) - Color.green(q)) > 32 ||
                         abs(Color.blue(p) - Color.blue(q)) > 32) &&
-                        layer?.covers(x, y) != true &&
+                        layer?.ignoreChange(x, y) != true &&
                         control?.covers(x * screen.x / width, y * screen.y / height) != true) changes++
                 }
                 i++
@@ -373,7 +373,7 @@ class LiveService : Service() {
 
     private var waitingForBoard = false
 
-    private fun deliver(version: Int, json: String?, hasControls: Boolean) {
+    private fun deliver(version: Int, json: String?, obstructed: Boolean) {
         if (closed) return
         if (version != revision || inAssistant || paused) {
             releaseFrame()
@@ -394,9 +394,9 @@ class LiveService : Service() {
             if (deferred != null) scheduleRead()
             return
         }
-        // A projection may contain our controls. The first sighting is only
-        // a presence check. Only a fresh, clean frame may reach the planner.
-        if (hasControls) {
+        // Before the first confirmed layout, or when the controls overlap
+        // the board, take a clean frame. A docked tab in the margin can stay.
+        if (obstructed) {
             releaseFrame()
             scanning = false
             if (controls?.interacting == true) {
@@ -427,6 +427,7 @@ class LiveService : Service() {
                 if (closed || !inGame) return
                 try {
                     val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y, data)
+                    controls?.boardAreas = hints.screenAreas
                     hints.show()
                     layer = hints
                 } catch (_: Exception) { finishSession("无法显示提示，请检查悬浮窗权限。") }

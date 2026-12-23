@@ -1,6 +1,30 @@
 import 'round.dart';
 import 'session.dart';
 
+// Watch every playable tile, including unranked ones. A tap can reveal an
+// identical face in the same position, so always include the whole tray.
+List<List<int>> mobileWatchAreas(Board b) {
+  if (!b.valid ||
+      b.trayY <= 0 ||
+      b.playWidth <= 0 ||
+      b.tiles.any((t) => t.size <= 0)) {
+    return [];
+  }
+  final areas = <List<int>>[];
+  for (final t in b.tiles) {
+    final r = (t.size * .55).ceil();
+    areas.add([t.x - r, t.y - r, t.x + r, t.y + r]);
+  }
+  final pad = (b.playWidth * .02).ceil();
+  areas.add([
+    b.left,
+    b.trayY - pad,
+    b.left + b.playWidth,
+    b.trayY + (b.playWidth * .17).ceil(),
+  ]);
+  return areas;
+}
+
 // Only geometry and short labels go back to the Android overlay.
 Map<String, dynamic> mobileHints(Board b, int limit) {
   if (!b.valid || b.advice.isEmpty || b.advice['intro'] == true) return {};

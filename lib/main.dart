@@ -357,7 +357,13 @@ class _ReviewState extends State<ReviewPage> {
         };
       }
       _accept(b, result);
-      return {...mobileHints(b, _limit), 'bank': await _planner.templates()};
+      final hints = mobileHints(b, _limit);
+      return {
+        ...hints,
+        if (hints.isNotEmpty && result['outOfSync'] != true)
+          'watch': mobileWatchAreas(b),
+        'bank': await _planner.templates(),
+      };
     } catch (_) {
       if (_current(version)) {
         _issue = FrameIssue.describe('scan', b);
