@@ -277,6 +277,10 @@ void _push(BuildContext context, String title, List<Widget> children) {
 void _notes(BuildContext context) {
   const history = [
     (
+      '1.0.4',
+      '安卓减少了临近通关时因小羊走动而一直等待画面稳定的情况。两端改进了变色牌浅色金边和蓝色图案的识别，修复了部分设备上绿色底槽偏色导致识别失败的问题。'
+    ),
+    (
       '1.0.3',
       '修复长屏上方漏牌、木质底槽偏色时识别失败的问题。开局漏识的牌可在画面完整后补齐。安卓点开小羊可查看识别状态，异常持续 3 秒后会显示黄色感叹号。'
     ),

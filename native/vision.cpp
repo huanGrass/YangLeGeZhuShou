@@ -77,14 +77,15 @@ bool empty(Color p,bool wood){
 }
 // Use the upper rim, not the height of the screenshot. This tolerates
 // different status bars, app controls and horizontal margins.
-Rect tray(const Image& im) {
+template<class Rim>
+Rect findTray(const Image& im,Rim classify) {
     int start=-1,kind=0,longest=0;
     for(int y=im.h*56/100;y<im.h*89/100;y++) {
-        int k=lip(im.get(im.w/2,y));
+        int k=classify(im.get(im.w/2,y));
         int a=im.w/2,b=a;
         if(k){
-            while(a>0 && lip(im.get(a-1,y))==k)--a;
-            while(b<im.w && lip(im.get(b,y))==k)++b;
+            while(a>0 && classify(im.get(a-1,y))==k)--a;
+            while(b<im.w && classify(im.get(b,y))==k)++b;
         }
         if(b-a<.69*im.w || b-a>.98*im.w || std::abs(a+b-im.w)>.06*im.w || k!=kind) {
             if(start>=0 && y-start>=im.w*.005 && y-start<im.w*.028) {
@@ -100,6 +101,17 @@ Rect tray(const Image& im) {
         }
     }
     return {};
+}
+
+Rect tray(const Image& im) {
+    const Rect original=findTray(im,lip);
+    if(original.w)return original;
+    // Some phone captures lift red and blue on the lime rim. Retry only
+    // with a green-dominant strip, keeping the same geometry and slot checks.
+    return findTray(im,[](Color c){
+        return c.r>=105 && c.r<=162 && c.g>=178 && c.g<=226 && c.b<=102 &&
+               c.g-c.r>=38 && c.g-c.b>=91 && c.r-c.b>=35 ? 2 : 0;
+    });
 }
 
 // The tray lip rounds independently of the icons. On narrow windows even
@@ -148,6 +160,58 @@ Pattern sample(const Image& im, int x, int y, int size) {
             p[(row*n+col)*3+k]=uint8_t(std::round(rgb[k]/(step*step)));
     }
     return p;
+}
+
+// Only for confirmed recoloring frames. Remove the blue background from
+// the outside in, before 16x16 sampling can blur a thin outline into it.
+// A blue region enclosed by the artwork belongs to the icon.
+Pattern sampleMarked(const Image& im,int x,int y,int size) {
+    const int radius=int(std::ceil(.43*size)),side=2*radius;
+    const int rim=max(1,int(std::round(.04*size)));
+    std::vector<uint8_t> pixels(side*side*4);
+    std::vector<int> edge;
+    edge.reserve(side*side);
+    for(int j=0;j<side;++j)for(int i=0;i<side;++i){
+        auto c=im.get(x-radius+i,y-radius+j);
+        const int k=j*side+i;
+        auto* p=pixels.data()+4*k;
+        p[0]=c.r;p[1]=c.g;p[2]=c.b;
+        // Use the spare alpha channel as a visitation mask.
+        if(c.r>=127 && c.r<=237 && c.g>=183 && c.b>=196){
+            if(i<rim || j<rim || i>=side-rim || j>=side-rim)edge.push_back(k);
+            else p[3]=1;
+        }
+    }
+    auto visit=[&](int k){
+        auto& unvisited=pixels[4*k+3];
+        if(unvisited){unvisited=0;edge.push_back(k);}
+    };
+    // On small resampled frames the whole seed strip can land on the
+    // border. Try one more ring only when no blue background was reached.
+    if(edge.empty() && rim<3){
+        const int far=side-1-rim;
+        for(int i=rim;i<=far;++i){
+            visit(rim*side+i);visit(far*side+i);
+            visit(i*side+rim);visit(i*side+far);
+        }
+    }
+    for(size_t i=0;i<edge.size();++i){
+        const int k=edge[i];
+        auto* p=pixels.data()+4*k;
+        p[0]=245;p[1]=255;p[2]=205;
+        if(k%side)visit(k-1);
+        if(k%side!=side-1)visit(k+1);
+        if(k>=side)visit(k-side);
+        if(k<side*(side-1))visit(k+side);
+    }
+    auto icon=sample({pixels.data(),side,side},radius,radius,size);
+    // Keep the same neutral outer ring as previously learned templates.
+    for(int j=0;j<patternSide;++j)for(int i=0;i<patternSide;++i){
+        if(i && j && i<patternSide-1 && j<patternSide-1)continue;
+        auto* p=icon.data()+3*(j*patternSide+i);
+        p[0]=245;p[1]=255;p[2]=205;
+    }
+    return icon;
 }
 
 bool hasDetail(const Pattern& p) {
@@ -252,15 +316,8 @@ void compensateShade(Pattern& icon,const Image& im,int x,int y,int size){
 }
 // Never substitute the nearest known icon for an uncertain match.
 int identify(Board& board, const Image& im, int x, int y, int size,bool marked=false,bool faded=false) {
-    auto icon=sample(im,x,y,size);
+    auto icon=marked?sampleMarked(im,x,y,size):sample(im,x,y,size);
     if(faded)compensateShade(icon,im,x,y,size);
-    if(marked)for(int i=0;i<16*16;++i){
-        auto* color=icon.data()+i*3;
-        if((color[0]>=127&&color[0]<=237&&color[1]>=183&&color[2]>=196) ||
-           i/16==0||i/16==15||i%16==0||i%16==15){
-            color[0]=245;color[1]=255;color[2]=205;
-        }
-    }
     if(!hasDetail(icon))return 0;
     int best=uncertainLimit, second=uncertainLimit, id=0;
     for(size_t i=0;i<board.patterns.size();++i){

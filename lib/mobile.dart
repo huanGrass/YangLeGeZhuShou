@@ -13,13 +13,14 @@ List<List<int>> mobileWatchAreas(Board b) {
   }
   final areas = <List<int>>[];
   for (final t in b.tiles) {
-    final r = (t.size * .55).ceil();
+    // Watch the face itself. Wandering sheep can brush the outside of a
+    // tile or pass immediately above the tray without changing the board.
+    final r = (t.size * .43).ceil();
     areas.add([t.x - r, t.y - r, t.x + r, t.y + r]);
   }
-  final pad = (b.playWidth * .02).ceil();
   areas.add([
     b.left,
-    b.trayY - pad,
+    b.trayY,
     b.left + b.playWidth,
     b.trayY + (b.playWidth * .17).ceil(),
   ]);

@@ -32,7 +32,10 @@ void main() {
     }
     for (final x in [90, 450, 810]) {
       expect(watches(x, b.trayY + 57), isTrue);
+      expect(watches(x, b.trayY - 1), isFalse);
     }
+    expect(watches(200 + 45, 550), isFalse);
+    expect(watches(200 + 30, 550), isTrue);
     expect(watches(125, 315), isFalse);
     expect(watches(880, 600), isFalse);
     b.tiles.clear();

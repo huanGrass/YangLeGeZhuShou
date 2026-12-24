@@ -4,8 +4,40 @@ bool greenBolt(Color c){
     return c.r>=36&&c.r<=115&&c.g>=190&&c.b<=25;
 }
 bool rail(Color c){return c.r>=199&&c.g>=146&&c.b<=45;}
-bool blueFrame(Color c){return c.r>=127&&c.r<=237&&c.g>=183&&c.b>=196;}
-bool changeFrame(const Image& im,int x,int y,int p){
+// Thin gold strokes can pick up blue from neighbouring pixels after
+// downsampling. Only accept these on a separately verified complete frame.
+bool softRail(Color c){
+    if(c.r>=199 && c.g>=146 && c.b<=120 && c.r-c.b>=110 && c.g-c.b>=78)return true;
+    // Faded gold still has considerably less blue than red and green.
+    return c.r>=172 && c.g>=132 && c.b<=158 && c.r-c.b>=70 && c.g-c.b>=52 && c.r+8>=c.g;
+}
+// For saturated gold search from outside to avoid yellow artwork. For pale
+// frames search from inside so an orange base or the next row cannot pull
+// the sample away from the centre of the blue panel.
+int markedSampleY(const Image& im,int x,int y,int p,bool soft=false){
+    auto distanceToRail=[&](int direction){
+        int first=0,last=0;
+        const int nearEdge=p*38/100,farEdge=p*56/100;
+        for(int offset=0;offset<=farEdge-nearEdge;++offset){
+            const int d=soft?nearEdge+offset:farEdge-offset;
+            int hits=0;
+            for(int u=-7;u<=7;++u){
+                const auto c=im.get(x+u*p/20,y+direction*d);
+                hits+=soft?softRail(c):rail(c);
+            }
+            if(hits>=12){
+                if(!first)first=d;
+                last=d;
+            }else if(first)break;
+        }
+        return (first+last)*.5;
+    };
+    const double above=distanceToRail(-1),below=distanceToRail(1);
+    if(!above || !below || above+below<.84*p || above+below>1.04*p ||
+       std::abs(above-below)>.13*p)return 0;
+    return int(std::round(y+.5*(below-above+1)));
+}
+bool changeFrame(const Image& im,int x,int y,int p,bool soft=false){
     int sky=0,water=0;
     for(int u=-8;u<=8;u++)for(int v=-8;v<=8;v++){
         auto a=im.get(x+u*p/20,y+v*p/20);
@@ -15,18 +47,24 @@ bool changeFrame(const Image& im,int x,int y,int p){
     if(sky<8 || water<8)return false;
     for(int edge=0;edge<4;++edge){
         int good=0,shiny=0;
+        bool startHit=false,endHit=false;
         for(int u=-7;u<=7;u++){
             bool hit=false,lightEdge=false;
             for(int d=4*p/10;d<=p/2+1;++d){
                 int h=edge<2?u*p/20:((edge==2)?d:-d);
                 int v=edge<2?((edge==0)?d:-d):u*p/20;
                 auto a=im.get(x+h,y+v);
+                if(soft){hit|=softRail(a);continue;}
                 if(rail(a) || (edge==1&&a.r>=55&&a.r<=160&&a.g>=79&&a.g<=179&&a.b<=46))hit=true;
                 if(a.r>=204&&a.g>=191&&a.b<=149)lightEdge=true;
             }
             good+=hit;shiny+=hit||lightEdge;
+            if(hit && u<=-5)startHit=true;
+            if(hit && u>=5)endHit=true;
         }
-        if(good<9 && (good<6 || shiny<11))return false;
+        // Two adjacent tiles can supply the rails of a shifted candidate.
+        // Require evidence at both ends of every pale edge.
+        if(soft ? (good<11 || !startHit || !endHit) : (good<9 && (good<6 || shiny<11)))return false;
     }
     return true;
 }
@@ -63,12 +101,12 @@ int boltTimer(const Image& im,int x,int y,int p){
     return base<145?-1:(rows*4+20)/41;
 }
 bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
-    auto add=[&](int x,int y,bool marked,int timer){
+    auto add=[&](int x,int y,bool marked,int timer,int sampleY){
         if(x<p*.44 || x>im.w-p*.44 || y<top || y>bottom)return true;
         auto inPlace=[&](const Card& c){return std::abs(x-c.x)<.48*p&&std::abs(y-c.y)<.48*p;};
         auto hit=std::find_if(b.cards.begin(),b.cards.end(),inPlace);
         if(hit!=b.cards.end() && (hit->marked || hit->bolt))return true;
-        int f=marked?identify(b,im,x,y,p,true):0;
+        int f=marked?identify(b,im,x,sampleY,p,true):0;
         if(marked && !f)return false;
         Card c{x,y,p,f};
         c.marked=marked;c.bolt=!marked;c.timer=timer;
@@ -79,20 +117,44 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
     };
     // A horizontal gold rail and the blue halves distinguish the recoloring
     // frame from ordinary yellow artwork. Adjacent rows can hide its foot.
+    std::vector<std::pair<int,int>> partialFrames,softFrames;
     for(int y=top;y<bottom;++y){
-        int start=0;
+        int start=0,softStart=0;
         for(int x=0;x<im.w;++x){
-            if(rail(im.get(x,y)))continue;
+            const auto c=im.get(x,y);
+            if(!softRail(c)){
+                const int span=x-softStart;
+                if(span>=.74*p && span<1.07*p && start>softStart)
+                    softFrames.emplace_back((x+softStart)/2,y+int(std::round(.46*p)));
+                softStart=x+1;
+            }
+            if(rail(c))continue;
             int length=x-start;
             if(length>=.74*p&&length<1.07*p){
                 int cx=(x+start)/2;
                 for(double shift:{-.54,-.45,.45}){
                     int cy=y+int(std::round(shift*p));
-                    if(changeFrame(im,cx,cy,p)&&!add(cx,cy,true,0))return false;
+                    if(!changeFrame(im,cx,cy,p))continue;
+                    const int sampleY=markedSampleY(im,cx,cy,p);
+                    if(!sampleY)partialFrames.emplace_back(cx,cy);
+                    else if(!add(cx,cy,true,0,sampleY))return false;
                 }
             }
             start=x+1;
         }
+    }
+    // A nearby tile's rail can look like the edge of a partially covered
+    // frame. Only consider such candidates after matching complete frames.
+    for(auto [x,y]:partialFrames)if(!add(x,y,true,0,y))return false;
+    // Never replace a card already found by the standard detector.
+    for(const auto& candidate:softFrames){
+        const int x=candidate.first;
+        const int cy=markedSampleY(im,x,candidate.second,p,true);
+        if(!cy || cy>bottom || !changeFrame(im,x,cy,p,true))continue;
+        if(std::any_of(b.cards.begin(),b.cards.end(),[&](const Card& c){
+            return std::abs(x-c.x)<.48*p && std::abs(cy-c.y)<.48*p;
+        }))continue;
+        if(!add(x,cy,true,0,cy))return false;
     }
     auto bolts=components(im,top,min(im.h,tr.y+tr.h),true);
     for(auto box:bolts){
@@ -102,7 +164,7 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
         if(box.w<.30*s||box.w>.51*s||box.h<.51*s||box.h>.76*s)continue;
         if(inTray)continue;
         int timer=boltTimer(im,x,y,s);
-        if(timer>=0&&!add(x,y,false,timer))return false;
+        if(timer>=0&&!add(x,y,false,timer,y))return false;
     }
     return true;
 }

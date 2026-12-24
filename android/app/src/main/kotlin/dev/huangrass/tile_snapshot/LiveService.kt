@@ -5,7 +5,6 @@ import android.content.*
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.Color
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -19,7 +18,6 @@ import android.view.WindowManager
 import io.flutter.plugin.common.MethodChannel
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Screen sharing only lives as long as the user-started session and its Flutter engine. */
@@ -68,6 +66,7 @@ class LiveService : Service() {
     private var width = 0
     private var height = 0
     private var signature: IntArray? = null
+    private var scanArea: BoardMotion? = null
     private var deferred: Image? = null
     private var scanning = false
     private var held: Image? = null
@@ -75,6 +74,7 @@ class LiveService : Service() {
     private var issueAfter = 0L
 
     private fun releaseFrame() {
+        scanArea = null
         held?.close()
         held = null
         heldId = -1
@@ -233,6 +233,7 @@ class LiveService : Service() {
 
     private fun invalidateFrame(keepLatest: Boolean = false) {
         revision++
+        scanArea = null
         awaitingFrame = false
         boardSeen = false
         awaitingDeal = true
@@ -325,6 +326,13 @@ class LiveService : Service() {
             // Ignore dragging. While a suggestion is displayed, keep checking
             // the board outside the menu so a move retires stale suggestions.
             if (controls?.touching == true || (layer == null && controls?.interacting == true)) return
+            // A slow scan may still be locating the tiles. Compare the latest
+            // buffer once its regions are available, before delivering advice.
+            if (scanning && held == null) {
+                deferred = image
+                handedOff = true
+                return
+            }
             if (!changed(pixels, plane.rowStride)) return
             revision++
             if (boardSeen && !awaitingDeal) feedback.waiting("等待牌面稳定", "画面持续变化，等待稳定")
@@ -357,9 +365,10 @@ class LiveService : Service() {
                 }.getOrNull()
                 // A tutorial has at most nine playable tiles. Resume motion
                 // diagnostics on a larger deal even if it never settles.
-                val nextDeal = checkDeal && serialized?.startsWith("{") == true &&
-                    runCatching { org.json.JSONObject(serialized).getJSONArray("cards").length() > 9 }
-                        .getOrDefault(false)
+                val board = if (serialized?.startsWith("{\"error\":\"\"") == true)
+                    runCatching { org.json.JSONObject(serialized) }.getOrNull() else null
+                val nextDeal = checkDeal && (board?.optJSONArray("cards")?.length() ?: 0) > 9
+                val area = board?.let { runCatching { motionArea(it) }.getOrNull() }
                 main.post {
                     if (closed) {
                         image.close()
@@ -367,6 +376,10 @@ class LiveService : Service() {
                     }
                     held = image
                     heldId = version
+                    if (version == revision) {
+                        scanArea = area
+                        if (deferred != null) scheduleRead()
+                    }
                     // Even superseded scans can establish game evidence while
                     // animations continuously invalidate results. Never report
                     // movement in arbitrary apps as a recognition failure.
@@ -390,11 +403,27 @@ class LiveService : Service() {
         finally { if (!handedOff) image.close() }
     }
 
-    // Keep a sparse, in-memory reference to the last clean frame. A static
-    // projection need not emit identical frames. Keep the original sensitive
-    // trigger for idle frames and displayed hints. During an in-flight scan,
-    // sparse, low-contrast changes (e.g. swaying grass) must not starve the
-    // first hint. A moving tile has many changed samples or high contrast.
+    // Use this scan's coordinates, not those of the previous recommendation.
+    // Unknown frames retain the full-screen motion check.
+    private fun motionArea(board: org.json.JSONObject): BoardMotion? {
+        val tray = board.getInt("trayY")
+        val cards = board.getJSONArray("cards")
+        if (tray !in 1 until height || cards.length() == 0) return null
+        val area = BoardMotion(width, height, tray)
+        for (i in 0 until cards.length()) {
+            val tile = cards.getJSONArray(i)
+            area.tile(tile.getInt(0), tile.getInt(1), tile.getInt(2))
+        }
+        val observed = board.getJSONArray("observed")
+        for (i in cards.length() until observed.length()) {
+            val tile = observed.getJSONObject(i)
+            area.tile(tile.getInt("x"), tile.getInt("y"), board.getInt("pitch"))
+        }
+        return area
+    }
+
+    // A static projection need not emit identical frames. Hold the reference
+    // until the board moves, even while animals cross the empty background.
     private fun changed(data: ByteBuffer, stride: Int): Boolean {
         val step = maxOf(4, width / 100)
         val cols = (width + step - 1) / step
@@ -402,25 +431,17 @@ class LiveService : Service() {
         val old = signature
         val control = controls?.takeIf { it.visible }
         control?.locate()
-        val settling = scanning && layer == null
-        var changes = 0
-        var strong = 0
+        val check = MotionCheck(scanning && layer == null, scanArea)
         var changed = old == null
         var i = 0
         for (y in height / 20 until height * 96 / 100 step step) {
             for (x in 0 until width step step) {
                 val p = data.getInt(y * stride + x * 4)
                 next[i] = p
-                if (old != null && p != old[i] && !changed) {
-                    val q = old[i]
-                    val delta = maxOf(abs(Color.red(p) - Color.red(q)),
-                        abs(Color.green(p) - Color.green(q)), abs(Color.blue(p) - Color.blue(q)))
-                    if (delta > 32 &&
-                        layer?.ignoreChange(x, y) != true &&
-                        control?.covers(x * screen.x / width, y * screen.y / height) != true) {
-                        changes++
-                        if (delta >= 120) strong++
-                        changed = changes >= 8 && (!settling || strong >= 4 || changes >= 48)
+                if (old != null && !changed) {
+                    changed = check.changed(i, p, old[i]) {
+                        layer?.ignoreChange(x, y) == true ||
+                            control?.covers(x * screen.x / width, y * screen.y / height) == true
                     }
                 }
                 i++

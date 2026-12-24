@@ -90,6 +90,29 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
         }else fill(292,572,56,13,0x333333);
     }else if(special==13 || special==14){
         glyph(320,805,special==13?32:45,true);
+    }else if(special>=22 && special<=28){
+        // The two icons differ only inside a thin outline. Their ink can
+        // match the recoloring tile's backing exactly.
+        auto panel=[&](int x,bool marked,bool blue) {
+            const int gold=special>=26?0xf2e080:(special>=24?0xf1bc4c:0xe7b413);
+            if(marked)fill(x-31,589,62,62,gold);
+            // The lighter frame needs all four sides, even when the
+            // interior contains the expected colours and both rails.
+            if(marked && special==25)fill(x-31,589,3,62,0x444444);
+            // A shifted frame can still have 11 hits on a truncated side.
+            if(marked && special==27)fill(x-31,589,3,19,0x444444);
+            // A narrow phone crop puts the first two sample rows on the rim.
+            const int r=marked && special==28?25:28;
+            if(r<28)fill(x-28,592,56,56,0x444444);
+            fill(x-r,620-r,2*r,r,marked?0xd7eeff:0xf6ffcd);
+            fill(x-r,620,2*r,r,marked?0x91cce4:0xf6ffcd);
+            fill(x-19,601,38,38,0x174f90);
+            fill(x-17,603,34,17,blue?0xd7eeff:0xf6ffcd);
+            fill(x-17,620,34,17,blue?0x91cce4:0xf6ffcd);
+        };
+        panel(130,false,true);
+        panel(260,false,false);
+        panel(390,true,special!=23);
     }
     if(special==21){
         // An inset below the buttons, a disabled tool, and a cropped fragment.
@@ -132,6 +155,14 @@ void customPatterns() {
         rect(135,1075,12,12,0x105e62);
         check(tiles::read(pixels.data(),w,h).error=="slot",
               "a tinted tray still needs a uniform empty interior");
+        rect(27,1034,522,10,0x90cc47);
+        rect(20,1044,536,88,0x6ba638);
+        b=tiles::read(pixels.data(),w,h);
+        check(b.error.empty() && b.trayY==1044 && b.cards.size()==30 && b.hand.empty(),
+              "green rim and empty slots after mobile colour conversion");
+        rect(27,1034,522,10,0xb0ce72);
+        check(tiles::read(pixels.data(),w,h).error=="tray",
+              "reject a pale background stripe without green contrast");
     }
     const auto tools=customScan(false,false,21);
     check(tools.buttons[0]==1 && tools.buttons[1]==0,"detect available and dim buttons above an inset");
@@ -311,6 +342,25 @@ int main() {
     check(customScan(false,false,14).error=="motion","flying tile in reserve area");
     auto rotating=customScan(false,false,1);
     check(rotating.cards.size()==5 && rotating.cards.back().marked,"recoloring frame");
+    for(int mode:{22,23,24,26,28}){
+        const auto colored=customScan(false,false,mode);
+        int blue=0,plain=0,marked=0;
+        for(const auto& c:colored.cards){
+            if(c.marked)marked=c.face;
+            else if(c.y==620 && c.x==130)blue=c.face;
+            else if(c.y==620 && c.x==260)plain=c.face;
+        }
+        check(colored.error.empty() && colored.cards.size()==7 && marked && blue && plain,
+              "recognize recoloring tile with enclosed light blue");
+        check(blue!=plain && marked==(mode==23?plain:blue) && colored.patterns.size()==4,
+              "keep blue artwork distinct from the backing");
+    }
+    for(int mode:{25,27}){
+        const auto incomplete=customScan(false,false,mode);
+        check(incomplete.error.empty() && incomplete.cards.size()==6 &&
+              std::none_of(incomplete.cards.begin(),incomplete.cards.end(),[](const auto& c){return c.marked;}),
+              "ignore an incomplete pale gold frame");
+    }
     auto bolt=customScan(false,false,2);
     check(bolt.cards.size()==5 && bolt.cards.back().bolt && bolt.cards.back().timer==4,
           "lightning charge");
