@@ -7,14 +7,13 @@ import 'project_link.dart';
 import 'updates.dart';
 
 const _gift = 'assets/wechat-appreciation.jpg';
-const _qqGroup = '729752949';
 
 class ProjectInfoPage extends StatelessWidget {
   const ProjectInfoPage({
     super.key,
     required this.desktop,
     this.openLink = openProjectLink,
-    this.qqGroup = _qqGroup,
+    this.qqGroup = projectQqGroup,
   });
 
   final bool desktop;
@@ -277,6 +276,10 @@ void _push(BuildContext context, String title, List<Widget> children) {
 
 void _notes(BuildContext context) {
   const history = [
+    (
+      '1.0.2',
+      '修复同图重开时盲堆位置偏移、复活后移出再启动助手时进度接不上的问题。更新弹窗新增 QQ 群下载提示。'
+    ),
     (
       '1.0.1',
       '建议使用移出、撤回或洗牌时，Windows 和安卓都会用动态金框和四个箭头标出对应按钮。按钮变灰或位置不明确时，只显示文字提示。'

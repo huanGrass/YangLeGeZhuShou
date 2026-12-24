@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'failure.dart' show images;
 import 'updates.dart';
 
+const projectQqGroup = '729752949';
+
 Future<void> openProjectLink(String path) async {
   if (!RegExp(r'^(?:/releases(?:/tag/[0-9a-zA-Z.+_-]{1,100})?)?$')
       .hasMatch(path)) {

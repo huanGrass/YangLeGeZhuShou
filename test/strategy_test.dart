@@ -409,6 +409,157 @@ void main() {
     expect(resumed['index'], confirmed['index']);
     expect(resumed['restoredItems'], isNotNull);
   }, skip: skip);
+  test('restore a move covering revival only with matching tray and board', () {
+    final engine = create();
+    final cards = [
+      for (int i = 0; i < 15; i++)
+        card(180 + 135 * (i % 5), 500 + 135 * (i ~/ 5), i + 1)
+    ];
+    List<Json> row(int first, int y) => [
+          for (int i = 0; i < 3; i++)
+            {...card(328 + 98 * i, y, first + i), 'reserve': true}
+        ];
+    for (int n = 0; n <= 6; n++) {
+      engine.evaluate(
+          view(cards.skip(n).toList(), [for (int i = 1; i <= n; i++) i]));
+    }
+    final board = cards.skip(7).toList();
+    final revived = engine.evaluate({
+      ...view([...board, ...row(1, 1212)], [4, 5, 6, 7]),
+      'spent': ['revive']
+    });
+    expect(revived['usedItem'], 'revive');
+    final checkpoint = engine.read('round-v1.json');
+    final moved = [...board, ...row(4, 1203)];
+    for (final bad in [
+      view(moved, [8]),
+      view([...board, ...row(5, 1203)], [7]),
+      view(moved.sublist(1), [7]),
+      view([...moved, cards.first], [7]),
+      view([
+        {...moved.first, 'face': 1},
+        ...moved.skip(1)
+      ], [
+        7
+      ]),
+      view(moved.sublist(0, moved.length - 1), [7]),
+    ]) {
+      engine.close();
+      expect(engine.evaluate(bad)['restoredItems'], isNull);
+      expect(engine.read('round-v1.json'), checkpoint);
+    }
+    engine.close();
+    final resumed = engine.evaluate(view(moved, [7]));
+    expect(resumed['steps'], 7);
+    expect(resumed['learning'], isTrue);
+    expect(resumed['usedItem'], 'move_out');
+    expect(resumed['restoredItems']['revive'], isFalse);
+    engine.close();
+    final again = engine.evaluate(view(moved, [7]));
+    expect(again['steps'], 7);
+    expect(again['restoredItems'],
+        {'revive': false, 'move_out': false, 'undo': true, 'shuffle': true});
+    final uncovered =
+        view([...board, row(1, 1212).first, ...row(4, 1203).skip(1)], [7, 4]);
+    expect(engine.evaluate(uncovered)['steps'], 8);
+    engine.close();
+    expect(engine.evaluate(uncovered)['steps'], 8);
+    engine.close();
+    final fresh = engine.evaluate(view(cards, []));
+    expect(fresh['restoredItems'], isNull);
+    expect(fresh['steps'], 0);
+  }, skip: skip);
+
+  final stackBoard = [
+    for (int i = 0; i < 8; i++)
+      card(180 + 135 * (i % 4), 450 + 225 * (i ~/ 4),
+          [3, 2, 4, 5, 6, 7, 8, 9][i])
+  ];
+  Json stackTop(int shift, int taken) => {
+        ...card(180 + shift - 11 * taken, 540, 12 + taken),
+        'blind': true,
+        'stack': {
+          'remaining': 6 - taken,
+          'bolts': [],
+          'path': [
+            for (int i = 0; i < 6 - taken; i++) [-i, 0]
+          ]
+        }
+      };
+  test('same map with a displaced blind stack still verifies board picks', () {
+    final engine = create();
+    for (final shift in [0, 7, -7, 11, -11, 0]) {
+      for (final count in [1, 2]) {
+        engine.close();
+        engine.forget('round-v1.json');
+        final side = stackTop(shift, 0);
+        final start = engine.evaluate(view([...stackBoard, side], []));
+        if (shift != 0) expect(start['prior'], greaterThan(0));
+        final next = view(
+            [...stackBoard.skip(count), side], [3, 2].take(count).toList());
+        final result = engine.evaluate(next);
+        expect(result['steps'], count, reason: 'shift $shift');
+        expect(result['learning'], isTrue);
+        expect(result['known'], 9);
+      }
+    }
+    engine.close();
+    engine.forget('round-v1.json');
+    expect(engine.evaluate(view([...stackBoard, stackTop(30, 0)], []))['prior'],
+        0);
+  }, skip: skip);
+
+  test('adjacent stacks keep independent offsets on a redeal', () {
+    final engine = create();
+    for (final dy in [0, 7, -7]) {
+      engine.close();
+      engine.forget('round-v1.json');
+      final sides = [
+        {...card(180, 540 + dy, 12), 'blind': true},
+        {...card(279, 540 - dy, 13), 'blind': true}
+      ];
+      final start = engine.evaluate(view([...stackBoard, ...sides], []));
+      if (dy != 0) expect(start['prior'], greaterThan(0));
+      final result =
+          engine.evaluate(view([...stackBoard.skip(1), ...sides], [3]));
+      expect(result['steps'], 1);
+      expect(result['known'], 10);
+      expect(result['learning'], isTrue);
+    }
+  }, skip: skip);
+
+  test('recalibration preserves actual stack movement and survives restart',
+      () {
+    final engine = create();
+    final baseline = <int?>[];
+    for (final (round, shift) in [0, 0, 6, -7, 11, -11].indexed) {
+      engine.close();
+      engine.forget('round-v1.json');
+      for (int n = 0; n <= 2; n++) {
+        final shot = view(
+            [...stackBoard, stackTop(shift, n)], [12, 13].take(n).toList());
+        final result = engine.evaluate(shot);
+        expect(result['steps'], n, reason: 'shift $shift');
+        expect(result['learning'], isTrue);
+        if (round == 0) continue;
+        expect(result['prior'], greaterThan(0));
+        expect(result['known'], 11);
+        if (shift == 0) {
+          baseline.add(result['index'] as int?);
+        } else {
+          expect(result['index'], baseline[n]);
+        }
+        if (n == 2) {
+          engine.close();
+          final restored = engine.evaluate(shot);
+          expect(restored['restoredItems'], isNotNull);
+          expect(restored['steps'], 2);
+          expect(restored['known'], 11);
+        }
+      }
+    }
+    expect(baseline, hasLength(3));
+  }, skip: skip);
   test('restore a legacy two-pick checkpoint without offering another group',
       () {
     final engine = create();

@@ -22,13 +22,34 @@ function align(old,anchor) {
     const delta=[0,1].map(i=>center(anchor.points,i)-center(old.points,i));
     if (delta.some(d=>Math.abs(d)>.2*anchor.pitch)) return null;
     const translate=([x,y,...rest])=>[x+delta[0],y+delta[1],...rest];
-    const left=new Set(anchor.points);
+    const left=new Set(anchor.points), stacks=[];
     for (const p of old.points) {
-        const match=[...left].filter(q=>distance(translate(p),q)<anchor.pitch*.13);
+        const target=translate(p);
+        const match=[...left].filter(q=>distance(target,q)<anchor.pitch*.13);
         if (match.length!==1) return null;
-        left.delete(match[0]);
+        const [current]=match;
+        if (p[2] && current[2]) stacks.push({current,target});
+        left.delete(current);
     }
-    return translate;
+    return {translate,stacks};
+}
+
+// A stationary stack can round to the next eighth-tile site on a redeal.
+// Apply its opening offset once per observation, preserving the displacement
+// of later picks. Leave uncertain stacks and ordinary cards on the base grid.
+function stackSites(site,stacks,pitch) {
+    if (!stacks.some(s=>distance(s.current,s.target)>0)) return site;
+    return c=>{
+        if (!c.blind || c.reserve) return site(c);
+        const here=point(c);
+        // Adjacent stacks may both be within sliding range. Prefer a unique
+        // opening footprint, and use the longer range only for isolated runs.
+        const owners=stacks.filter(s=>distance(here,s.current)<pitch/2);
+        const candidates=owners.length ? owners : stacks.filter(s=>distance(here,s.current)<1.5*pitch);
+        if (candidates.length!==1) return site(c);
+        const {current,target}=candidates[0];
+        return site({...c,x:target[0]+(c.x-current[0]),y:target[1]+(c.y-current[1])});
+    };
 }
 
 export function matchesOpening(anchor,view) {
@@ -148,12 +169,12 @@ export class ManualHistory {
                 const data=replay??JSON.parse(readFileSync(file,'utf8'));
                 if (data===null) continue; // the only confirmed pick was undone
                 if (!valid(data)) throw Error('invalid manual history');
-                const translate=align(data.anchor,this.anchor);
-                if (translate) matches.push({file,data,translate});
+                const alignment=align(data.anchor,this.anchor);
+                if (alignment) matches.push({file,data,...alignment});
             }
             if (!matches.length) return;
             if (matches.length!==1) throw Error('ambiguous opening');
-            const {file,data,translate}=matches[0];
+            const {file,data,translate,stacks}=matches[0];
             if (data.layout) {
                 const full=new TemplateRound(data.layout.map(translate),view.pitch);
                 if (!full.project(view)) throw Error('inconsistent opening');
@@ -167,6 +188,7 @@ export class ManualHistory {
                 const key=new ScreenRound(opening,data.anchor.pitch,new Map()).signature;
                 if (!key) throw Error('uncalibrated opening');
                 this.round=new ScreenRound(opening,data.anchor.pitch,new Map([[key,memory]]));
+                this.round.site=stackSites(this.round.site,stacks,view.pitch);
                 for (const [id,...parents] of data.corners??[]) this.corners.set(id,new Set(parents));
                 this.covered=this.corners.size;
                 this.known=memory.nodes.length+this.covered;
@@ -298,6 +320,9 @@ export class ManualHistory {
                     if (colors.length)data.world={colors};
                     if (world?.stacks)data.world={...data.world,stacks:world.stacks};
                 } else {
+                    // Partial node IDs retain their original grid across deals.
+                    // A completed layout above uses this deal's trace instead.
+                    if (this.original?.anchor.points.some(p=>p[2])) data.anchor=this.original.anchor;
                     data.nodes=nodes;
                     if (corners.length) data.corners=corners;
                     if (world || this.original?.world)data.world=world??this.original.world;

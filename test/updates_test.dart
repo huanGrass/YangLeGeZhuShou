@@ -182,30 +182,57 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('检查失败'), findsOneWidget);
     expect(find.text('前往下载'), findsNothing);
+    expect(find.textContaining('QQ 群'), findsNothing);
     await t.tap(find.text('重试'));
     await t.pumpAndSettle();
     expect(badge, isTrue);
     expect(find.text('TileSnapshot-$nextVersion-x64.zip'), findsOneWidget);
+    expect(find.text('若网站打不开，可到QQ 群 729752949 下载'), findsOneWidget);
     expect(page, isNull);
     await t.tap(find.text('前往下载'));
     await t.pumpAndSettle();
     expect(page, 'v$nextVersion');
   });
-  testWidgets('old or missing builds never offer a downgrade', (t) async {
-    for (final platform in [win, arm]) {
+  testWidgets('Android update shows the QQ download option on a narrow screen',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 568);
+    addTearDown(t.view.reset);
+    final file = 'YangLeGeZhuShou-$nextVersion-android-arm64-v8a.apk';
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: UpdateDialog(
+                checker: UpdateChecker(
+                    arm, () async => throw const FileSystemException(),
+                    fetch: () async => [release(nextVersion, file)]),
+                openPage: (_) async => fail('unexpected launch'),
+                onChecked: (available) => expect(available, isTrue)))));
+    await t.pumpAndSettle();
+    expect(find.text(file), findsOneWidget);
+    expect(find.textContaining('QQ 群 729752949').hitTestable(), findsOneWidget);
+    expect(find.text('前往下载').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('only a new matching build offers downloads', (t) async {
+    final current = release(appVersion, 'YangLeGeZhuShou-$appVersion-x64.zip');
+    for (final (platform, build, message) in [
+      (win, old, '无需下载'),
+      (arm, old, '没有适合'),
+      (win, current, '已是最新版本'),
+    ]) {
       await t.pumpWidget(MaterialApp(
           home: Scaffold(
               body: UpdateDialog(
                   key: ValueKey(platform),
                   checker: UpdateChecker(
                       platform, () async => throw const FileSystemException(),
-                      fetch: () async => [old]),
+                      fetch: () async => [build]),
                   openPage: (_) async => fail('unexpected launch'),
                   onChecked: (b) => expect(b, isFalse)))));
       await t.pumpAndSettle();
       expect(find.text('前往下载'), findsNothing);
-      expect(find.textContaining(platform == win ? '无需下载' : '没有适合'),
-          findsOneWidget);
+      expect(find.textContaining('QQ 群'), findsNothing);
+      expect(find.textContaining(message), findsOneWidget);
     }
   });
 }

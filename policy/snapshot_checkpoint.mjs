@@ -21,6 +21,24 @@ function compatible(last,input) {
     return !isOpening(input) && shared>=3 && shared>=old.length-1;
 }
 
+// A move-out can cover the entire reserve left by revival while the app
+// is closed. transition() must already have proved the tray transfer with
+// all three new faces and no pick. Require a bijection on the main board.
+function coveredRevival(last,input,items,change) {
+    if(change.item!=='move_out' || change.card || items?.move_out!==true ||
+       items.revive!==false || !tops(last).some(c=>c.reserve))return false;
+    const board=view=>tops(view).filter(c=>!c.reserve);
+    const old=board(last),left=new Set(board(input));
+    if(old.length<3 || left.size!==old.length)return false;
+    for(const c of old){
+        const matches=[...left].filter(n=>n.face===c.face &&
+            Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<.10*last.pitch);
+        if(matches.length!==1)return false;
+        left.delete(matches[0]);
+    }
+    return true;
+}
+
 export class SnapshotCheckpoint {
     constructor(folder,Session) {
         this.folder=folder;
@@ -63,7 +81,10 @@ export class SnapshotCheckpoint {
             if(last.batch)game.restoreLegacyOffer(last,result);
             if(!game.checkSequence(next)){
                 const change=game.transition(next);
-                if(!change?.gap && (!log.steps && isOpening(input) || !normal || !change?.frame))return null;
+                if(!change?.gap){
+                    if(!change?.frame || (!log.steps && isOpening(input)))return null;
+                    if(!normal && !coveredRevival(last,next,log.items,change))return null;
+                }
             }
             delete h.save;
             this.game=game;

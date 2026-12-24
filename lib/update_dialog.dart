@@ -73,7 +73,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
         (latest == null
             ? '最近的公开版本中还没有适合这台设备的安装包。'
             : _upgrade
-                ? '在 GitHub 发布页查看更新说明，下载以下文件即可。'
+                ? projectQqGroup.isEmpty
+                    ? '可从 GitHub 下载。'
+                    : '若网站打不开，可到QQ 群 $projectQqGroup 下载'
                 : latest.version == currentVersion
                     ? '已是最新版本。'
                     : '已发布的版本为 ${latest.tag}，当前版本更新，无需下载。');
@@ -92,13 +94,14 @@ class _UpdateDialogState extends State<UpdateDialog> {
               if (_checking)
                 const LinearProgressIndicator()
               else ...[
-                Text(message, style: const TextStyle(height: 1.5)),
                 if (_upgrade) ...[
+                  SelectableText(message, style: const TextStyle(height: 1.5)),
                   const SizedBox(height: 10),
                   SelectableText(latest!.file,
                       style: const TextStyle(
                           color: green, fontWeight: FontWeight.w600)),
-                ],
+                ] else
+                  Text(message, style: const TextStyle(height: 1.5)),
               ],
             ],
           )),
