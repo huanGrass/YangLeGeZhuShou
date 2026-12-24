@@ -1,3 +1,4 @@
+import 'hint_focus.dart';
 import 'round.dart';
 import 'session.dart';
 
@@ -22,6 +23,15 @@ List<List<int>> mobileWatchAreas(Board b) {
     b.left + b.playWidth,
     b.trayY + (b.playWidth * .17).ceil(),
   ]);
+  final focus = HintFocus.from(b);
+  if (focus != null && focus.tool) {
+    areas.add([
+      (focus.x - focus.width / 2).floor(),
+      (focus.y - focus.height / 2).floor(),
+      (focus.x + focus.width / 2).ceil(),
+      (focus.y + focus.height / 2).ceil(),
+    ]);
+  }
   return areas;
 }
 
@@ -52,6 +62,10 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
     final item = info['item'];
     if (item != null) {
       tip = item == 'revive' ? '请确认能否复活' : '建议使用${items[item] ?? '道具'}';
+      final f = HintFocus.from(b);
+      if (f != null && f.tool) {
+        marks.add([f.x, f.y, f.unit, '', 'tool', f.width, f.height]);
+      }
     } else {
       if (info['scoreMode'] == 'revive') {
         tip = '这一步可能需要复活';

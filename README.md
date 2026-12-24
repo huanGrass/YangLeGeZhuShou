@@ -6,7 +6,7 @@
 
 ## 使用方法
 
-从 [Releases](https://github.com/huanGrass/YangLeGeZhuShou/releases) 下载，打开助手后点「启动提示」，切回游戏。每次点一张金框牌，等提示更新。
+从 [Releases](https://github.com/huanGrass/YangLeGeZhuShou/releases/latest) 下载，打开助手后点「启动提示」，切回游戏。每次点一张金框牌，等提示更新。建议使用移出、撤回或洗牌时，金框和四个箭头会指向对应按钮。
 
 - **Windows** 解压 `-x64.zip`，运行 `羊了个助手.exe`。支持微信和抖音电脑版的独立游戏窗口。
 - **安卓** 安装 `-arm64-v8a.apk`，允许悬浮窗和整个屏幕共享。离开游戏时点悬浮球里的「停止共享」。

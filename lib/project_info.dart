@@ -278,6 +278,10 @@ void _push(BuildContext context, String title, List<Widget> children) {
 void _notes(BuildContext context) {
   const history = [
     (
+      '1.0.1',
+      '建议使用移出、撤回或洗牌时，Windows 和安卓都会用动态金框和四个箭头标出对应按钮。按钮变灰或位置不明确时，只显示文字提示。'
+    ),
+    (
       '1.0.0',
       '羊了个助手首版。支持 Windows 和安卓，从第二关开始用金框标出下一张推荐牌。支持普通、闪电和变色玩法，可学习自定义图案和地图结构。'
     ),

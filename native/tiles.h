@@ -32,6 +32,8 @@ struct Board {
     bool limited=false;
     std::string reason;
     std::array<int,3> buttons{{-1,-1,-1}};
+    // Left, top, width and height in the original capture. Zero if unconfirmed.
+    std::array<std::array<int,4>,3> buttonRects{};
     std::vector<Card> hidden;
     // Image-only evidence. Never eligible for scoring or clicks.
     std::vector<Card> unlinked;

@@ -35,7 +35,12 @@ std::string serialize(const Board& b,bool offBoard) {
        <<",\"failedSlot\":"<<b.failedSlot<<",\"reason\":\""<<b.reason<<"\""
        <<",\"found\":"<<b.found<<",\"filled\":"<<b.filled
        <<",\"pitch\":"<<b.pitch<<",\"buttons\":["<<b.buttons[0]<<","<<b.buttons[1]<<","<<b.buttons[2]
-       <<"],\"boltSlots\":[";
+       <<"],\"buttonRects\":[";
+    for(size_t k=0;k<b.buttonRects.size();++k){
+        const auto& r=b.buttonRects[k];
+        out<<(k?",":"")<<"["<<r[0]<<","<<r[1]<<","<<r[2]<<","<<r[3]<<"]";
+    }
+    out<<"],\"boltSlots\":[";
     for(size_t i=0;i<b.slots.size();++i)out<<(i?",":"")<<b.slots[i].bolt;
     out<<"],\"observed\":[";
     bool first=true;

@@ -91,9 +91,25 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
     }else if(special==13 || special==14){
         glyph(320,805,special==13?32:45,true);
     }
+    if(special==21){
+        // An inset below the buttons, a disabled tool, and a cropped fragment.
+        fill(75,991,114,76,0x19a2f7);
+        fill(75,1075,114,3,0x0d517b);
+        fill(109,1010,46,43,0xffc107);
+        fill(263,991,114,76,0x0d517b);
+        fill(452,991,114,38,0x19a2f7);
+    }
     return tiles::read(buf.data(),w,h,bank,bytes);
 }
 void customPatterns() {
+    const auto tools=customScan(false,false,21);
+    check(tools.buttons[0]==1 && tools.buttons[1]==0,"detect available and dim buttons above an inset");
+    const auto& box=tools.buttonRects[0];
+    check(std::abs(box[0]-72)<=2 && std::abs(box[1]-988)<=2 &&
+          std::abs(box[2]-120)<=2 && std::abs(box[3]-88)<=2 &&
+          tools.buttonRects[2][2]==0,"locate whole buttons only");
+    check(tiles::serialize(tools).find("\"buttonRects\":[["+std::to_string(box[0])+",")!=std::string::npos,
+          "button geometry reaches the overlay");
     for(bool skin:{false,true}){
         auto a=customScan(false,skin), b=customScan(true,skin);
         check(a.error.empty() && b.error.empty(),"custom frame");

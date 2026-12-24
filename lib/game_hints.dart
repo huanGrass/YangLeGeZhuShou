@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'bindings.dart';
+import 'hint_focus.dart';
 import 'preview.dart';
 import 'round.dart';
 
@@ -53,22 +54,19 @@ typedef HintMotion = ({
 // Record text once. The strip has eight columns; its pixels are sent once
 // per new recommendation, not once per timer tick or unchanged capture.
 Future<HintMotion?> drawMotion(Board b, int limit) async {
-  final tile = b.best;
-  if (tile == null ||
-      tile.size <= 0 ||
-      b.advice['intro'] == true ||
-      b.advice['outOfSync'] == true ||
-      b.advice['item'] != null) return null;
-  final radius = (tile.size * .79).ceil() + 2;
-  final x = math.max(0, tile.x - radius), y = math.max(0, tile.y - radius);
-  final w = math.min(b.width, tile.x + radius) - x;
-  final h = math.min(b.height, tile.y + radius) - y;
+  final painter = PositionMarks(b, limit);
+  final f = painter.focus;
+  if (f == null) return null;
+  final pad = f.unit * .31 + 2;
+  final x = math.max(0, (f.x - f.width / 2 - pad).floor());
+  final y = math.max(0, (f.y - f.height / 2 - pad).floor());
+  final w = math.min(b.width, (f.x + f.width / 2 + pad).ceil()) - x;
+  final h = math.min(b.height, (f.y + f.height / 2 + pad).ceil()) - y;
   if (w <= 0 || h <= 0) return null;
   // Bound the readback on unusually large displays.
   final rows = math.min(6, (32 * 1024 * 1024) ~/ (w * h * 8 * 4));
   if (rows == 0 || w * 8 > 8192) return null;
   final size = ui.Size(b.width.toDouble(), b.height.toDouble());
-  final painter = PositionMarks(b, limit);
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
   final area =
@@ -187,7 +185,7 @@ class GameHints {
     if (result == 1 &&
         startMotion &&
         _buildMotion != null &&
-        board.best != null) {
+        HintFocus.from(board) != null) {
       // The first, fully legible frame is already up. An optional animation
       // must never disable the static recommendation or revive an old board.
       try {

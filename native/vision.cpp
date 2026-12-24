@@ -593,7 +593,7 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
         return a.y==c.y?a.x<c.x:a.y<c.y;
     });
     for(auto& c:b.cards)stackInfo(im,c);
-    for(int k=0;k<3;++k)b.buttons[k]=button(im,k);
+    for(int k=0;k<3;++k)locateButton(im,tr,k,b);
     // Match visible and tray icons independently first. A previously learned
     // icon can then identify a quarter when no complete copy remains in view.
     constexpr int stride=sizeof(Pattern);

@@ -78,6 +78,39 @@ void main() {
     }
   });
 
+  test(
+      'Android hints use only the selected visible button above a bottom inset',
+      () {
+    final b = sample();
+    b.buttons.addAll([1, 1, 1]);
+    b.buttonRects.addAll([
+      for (final x in [100, 365, 630]) [x, 1810, 170, 124],
+    ]);
+    for (final (i, key) in ['move_out', 'undo', 'shuffle'].indexed) {
+      b.apply({'item': key, 'index': 1});
+      final data = mobileHints(b, 3);
+      final x = 100 + 265 * i;
+      expect(data['marks'], [
+        [x + 85, 1872, 124 * .56, '', 'tool', 170, 124]
+      ]);
+      expect(data['tip'], '建议使用${['移出', '撤回', '洗牌'][i]}');
+      expect(mobileWatchAreas(b).last, [x, 1810, x + 170, 1934]);
+      for (final state in [-1, 0]) {
+        b.buttons[i] = state;
+        expect(mobileHints(b, 3)['marks'], isEmpty);
+      }
+      b.buttons[i] = 1;
+    }
+    b.apply({'item': 'revive'});
+    expect(mobileHints(b, 3)['marks'], isEmpty);
+    expect(mobileHints(b, 3)['tip'], '请确认能否复活');
+    b.apply({'item': 'undo', 'outOfSync': true});
+    expect(mobileHints(b, 3)['marks'], isEmpty);
+    b.apply({'scoreMode': 'revive', 'index': 0});
+    expect(mobileHints(b, 3)['tip'], '这一步可能需要复活');
+    expect((mobileHints(b, 3)['marks'] as List).first.last, 'first');
+  });
+
   test('no stale recommendations for tutorials, tools and unverified moves',
       () {
     final b = sample()..apply({'index': 2});

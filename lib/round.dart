@@ -46,6 +46,9 @@ class Board {
         ],
         boltSlots = List<int>.from(json['boltSlots'] ?? const []),
         buttons = List<int>.from(json['buttons'] ?? const []),
+        buttonRects = [
+          for (final r in json['buttonRects'] ?? const []) List<int>.from(r)
+        ],
         hand = List<int>.from(json['hand']),
         patterns = _patterns(json['patterns'] ?? ''),
         slots = [for (final v in json['slots'] ?? const []) List<int>.from(v)],
@@ -61,6 +64,7 @@ class Board {
   final bool limited, offBoard;
   final String reason;
   final List<int> buttons, boltSlots;
+  final List<List<int>> buttonRects;
   // A recognized fragment with no confirmed covering tile must never
   // become an actionable card or a source of new template IDs.
   final int unlinkedCount;
@@ -190,10 +194,18 @@ class Board {
         (trayY - other.trayY).abs() > 2 ||
         (pitch - other.pitch).abs() > 1 ||
         buttons.join(',') != other.buttons.join(',') ||
+        buttonRects.length != other.buttonRects.length ||
         boltSlots.join(',') != other.boltSlots.join(',') ||
         observed.length != other.observed.length ||
         tiles.length != other.tiles.length ||
         hand.length != other.hand.length) return false;
+    for (int i = 0; i < buttonRects.length; i++) {
+      final r = buttonRects[i], otherRect = other.buttonRects[i];
+      if (r.length != otherRect.length) return false;
+      for (int j = 0; j < r.length; j++) {
+        if ((r[j] - otherRect[j]).abs() > 2) return false;
+      }
+    }
     List<int>? ids;
     if (patterns.isNotEmpty || other.patterns.isNotEmpty) {
       ids = matchPatterns(other.patterns, patterns);

@@ -242,15 +242,55 @@ void stackInfo(const Image& im,Card& c){
 }
 
 
+int buttonColor(Color c){
+    if(c.r<70&&c.g>130&&c.g<195&&c.b>218)return 1;
+    if(c.r<45&&c.g>60&&c.g<103&&c.b>101&&c.b<154)return 0;
+    return -1;
+}
+
 int button(const Image& im,int k) {
     int bright=0,dim=0;
     int cx=int(im.w*(.21+.29*k));
     for(int x=-10;x<=10;++x)for(int y=0;y<14;++y){
-        auto c=im.get(cx+x*im.w/140,im.h-(7+y)*im.w/140);
-        bright+=c.r<70&&c.g>130&&c.g<195&&c.b>218;
-        dim+=c.r<45&&c.g>60&&c.g<103&&c.b>101&&c.b<154;
+        int color=buttonColor(im.get(cx+x*im.w/140,im.h-(7+y)*im.w/140));
+        bright+=color==1;
+        dim+=color==0;
     }
     return bright>73?1:dim>73?0:-1;
+}
+
+// The phone's bottom inset can move the whole row. Look below the detected
+// tray for the wide blue face, excluding the icon, plus badge and shadow.
+void locateButton(const Image& im,Rect tr,int k,Board& board){
+    const int step=max(1,im.w/320),cx=int(im.w*(.21+.29*k)),span=im.w*12/100;
+    const int end=min(im.h,tr.y+im.w*55/100);
+    int l=im.w,r=0,t=im.h,b=0,rows=0,bright=0,dim=0;
+    for(int y=tr.y+tr.h;y<end;y+=step){
+        int x0=im.w,x1=0,on=0,off=0;
+        for(int x=cx-span;x<=cx+span;x+=step){
+            const int state=buttonColor(im.get(x,y));
+            if(state<0)continue;
+            x0=min(x0,x);x1=x;on+=state==1;off+=state==0;
+        }
+        if(x1-x0<.117*im.w || (on+off)*step<.028*im.w)continue;
+        // A thin antialiased line below an active button can match the
+        // disabled colour. Keep it out of the face bounds.
+        if(rows*step>.07*im.w && (bright>dim)!=(on>off))continue;
+        l=min(l,x0);r=max(r,x1);t=min(t,y);b=y;
+        ++rows;bright+=on;dim+=off;
+    }
+    const int w=r-l+step,h=b-t+step;
+    if(w<.15*im.w || w>.211*im.w || h<.09*im.w || h>.15*im.w ||
+       rows*step<.70*h || std::abs((l+r)/2-cx)>.024*im.w ||
+       max(bright,dim)<2*min(bright,dim)){
+        // Retain the previous state probe for tracking. No outline on a guess.
+        board.buttons[k]=button(im,k);
+        return;
+    }
+    const int edge=int(std::round(.005*im.w)),foot=int(std::round(.014*im.w));
+    board.buttons[k]=bright>dim?1:0;
+    if(t+h+foot<=im.h)
+        board.buttonRects[k]={board.left+l-edge,t-edge,w+2*edge,h+edge+foot};
 }
 
 // A low-resolution tie is checked against the original pixels, using the

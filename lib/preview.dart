@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'hint_focus.dart';
 import 'round.dart';
 
 const ink = Color(0xff183932);
@@ -12,46 +13,27 @@ const gold = Color(0xffffd160);
 
 // Positions on the captured client area. The layer never contains the screenshot.
 class PositionMarks extends CustomPainter {
-  PositionMarks(this.board, this.limit);
+  PositionMarks(this.board, this.limit) : focus = HintFocus.from(board);
+  final HintFocus? focus;
   final Board board;
   final int limit;
   static const _yellow = Color(0xffffdf36);
   static const _dark = Color(0xff142521);
-  static const _tools = ['move_out', 'undo', 'shuffle'];
   static const _names = ['移出', '撤回', '洗牌'];
 
   @override
   bool shouldRepaint(PositionMarks old) => true;
 
-  void _outline(Canvas c, Rect r, double w) {
-    final box = RRect.fromRectAndRadius(r, Radius.circular(w * .14));
-    final stroke = (w * .078).clamp(3.1, 10.0);
-    final p = Paint()..style = PaintingStyle.stroke;
-    c.drawRRect(
-        box,
-        p
-          ..strokeWidth = stroke * 1.85
-          ..color = _dark);
-    c.drawRRect(
-        box,
-        p
-          ..strokeWidth = stroke
-          ..color = _yellow);
-  }
-
-  // The rounded frame stays on the tile. Two highlights travel clockwise
+  // The frame stays on the tile or button. Two highlights travel clockwise
   // while the arrows pulse along the diagonals, leaving the icon unobstructed.
   void paintFocus(Canvas c, Size size, double phase) {
-    final tile = board.best;
-    if (tile == null ||
-        board.advice['intro'] == true ||
-        board.advice['outOfSync'] == true ||
-        board.advice['item'] != null) return;
+    final f = focus;
+    if (f == null) return;
     final scale = size.width / board.width;
-    final d = tile.size * scale;
-    final center = Offset(tile.x * scale, tile.y * scale);
-    final rect =
-        Rect.fromCenter(center: center, width: d * .96, height: d * .96);
+    final d = f.unit * scale;
+    final center = Offset(f.x * scale, f.y * scale);
+    final rect = Rect.fromCenter(
+        center: center, width: f.width * scale, height: f.height * scale);
     final path = RRect.fromRectAndRadius(rect, Radius.circular(d * .14));
     final stroke = (d * .083).clamp(3.0, 15.0);
     final pen = Paint()
@@ -101,37 +83,19 @@ class PositionMarks extends CustomPainter {
     final fill = Paint()..color = _yellow;
     c.save();
     c.translate(center.dx, center.dy);
-    c.scale(d);
-    c.rotate(-math.pi / 4);
+    final dx = rect.width / 2 - d * .48;
+    final dy = rect.height / 2 - d * .48;
     for (int i = 0; i < 4; i++) {
       c.save();
+      c.translate(i == 0 || i == 3 ? -dx : dx, i < 2 ? -dy : dy);
+      c.scale(d);
+      c.rotate(-math.pi / 4 + i * math.pi / 2);
       c.translate(0, -distance);
       c.drawPath(arrow, edge);
       c.drawPath(arrow, fill);
       c.restore();
-      c.rotate(math.pi / 2);
     }
     c.restore();
-  }
-
-  void _badge(Canvas c, Rect r, double w) {
-    final radius = (w * .17).clamp(6.4, 29.0);
-    final center = r.topLeft + Offset(radius * .58, radius * .58);
-    c.drawCircle(
-        center, radius + (w * .03).clamp(1.3, 4.0), Paint()..color = _dark);
-    c.drawCircle(center, radius, Paint()..color = _yellow);
-    final star = Path();
-    for (int i = 0; i < 10; i++) {
-      final v = center +
-          Offset.fromDirection(
-              (i - 2.5) * math.pi / 5, radius * (i.isEven ? .82 : .39));
-      if (i == 0) {
-        star.moveTo(v.dx, v.dy);
-      } else {
-        star.lineTo(v.dx, v.dy);
-      }
-    }
-    c.drawPath(star..close(), Paint()..color = _dark);
   }
 
   TextPainter _text(String label, double size, Color color) => TextPainter(
@@ -171,16 +135,7 @@ class PositionMarks extends CustomPainter {
         left = board.left * s,
         bottom = board.height * s;
     final item = board.advice['item'];
-    final k = item is String ? _tools.indexOf(item) : -1;
-    final marked = k >= 0 && k < board.buttons.length && board.buttons[k] == 1;
-    if (marked) {
-      final rect = Rect.fromCenter(
-          center: Offset(left + w * (.21 + .29 * k), bottom - w * .094),
-          width: w * .185,
-          height: w * .137);
-      _outline(c, rect, w * .098);
-      _badge(c, rect, w * .098);
-    }
+    final k = item is String ? toolKeys.indexOf(item) : -1;
     final caution = board.advice['risk'];
     final String? label = item == 'revive'
         ? '请确认能否复活'
@@ -192,8 +147,12 @@ class PositionMarks extends CustomPainter {
                     ? caution
                     : null;
     if (label != null) {
-      _tag(c, label, Offset(left + w * .5, bottom - w * .193), w * .9, w * .029,
-          _yellow, _dark);
+      final f = focus;
+      final y = f != null && f.tool
+          ? (f.y - f.height / 2) * s - w * .036
+          : bottom - w * .193;
+      _tag(
+          c, label, Offset(left + w * .5, y), w * .9, w * .029, _yellow, _dark);
     }
   }
 

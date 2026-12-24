@@ -20,6 +20,9 @@ Board position(
       'trayY': 456,
       'pitch': 32,
       'buttons': buttons,
+      'buttonRects': [
+        for (final x in [49, 142, 235]) [x, 538, 60, 44]
+      ],
       'error': '',
       'hand': <int>[],
       'cards': [
@@ -239,8 +242,64 @@ void main() {
       expect(pixel(f, 80, 110)[3], 0);
       expect(pixel(f, 80, 119), pixel(0, 80, 119));
     }
+  });
+
+  testWidgets(
+      'each tool animates the frame and all four corners without covering its icon',
+      (t) async {
+    final b = position();
+    for (final (k, key) in ['move_out', 'undo', 'shuffle'].indexed) {
+      b.apply({'item': key, 'index': 0});
+      final m = (await t.runAsync(() => drawMotion(b, 1)))!;
+      final cx = b.buttonRects[k][0] + 30;
+      const cy = 560;
+      expect(m.x, greaterThanOrEqualTo(0));
+      expect(m.y + m.h, lessThanOrEqualTo(b.height));
+      expect(m.w, greaterThan(m.h));
+      expect(m.w, lessThan(93));
+      int pixel(int frame, int x, int y) {
+        final i =
+            (frame ~/ 8 * m.h + y - m.y) * m.w * 8 + frame % 8 * m.w + x - m.x;
+        return m.pixels.buffer.asUint32List(m.pixels.offsetInBytes)[i];
+      }
+
+      for (final dx in [-1, 1]) {
+        for (final dy in [-1, 1]) {
+          int changes = 0;
+          for (int x = 29; x <= 36; x++) {
+            for (int y = 21; y <= 28; y++) {
+              final a = cx + dx * x, c = cy + dy * y;
+              if ((pixel(0, a, c) == 0) != (pixel(12, a, c) == 0)) changes++;
+            }
+          }
+          expect(changes, greaterThan(0), reason: '$key corner $dx,$dy');
+        }
+      }
+      expect(pixel(0, cx, 538), isNot(pixel(6, cx, 538)));
+      for (int f = 0; f < m.frames; f++) {
+        expect(pixel(f, cx, cy), 0);
+      }
+    }
+    for (final item in ['revive', 'unknown']) {
+      b.apply({'item': item});
+      expect(await drawMotion(b, 1), isNull);
+    }
     b.apply({'item': 'undo'});
+    for (final state in [-1, 0]) {
+      b.buttons[1] = state;
+      expect(await drawMotion(b, 1), isNull);
+    }
+    b.buttons[1] = 1;
+    b.buttonRects[1] = [0, 0, 0, 0];
     expect(await drawMotion(b, 1), isNull);
+  });
+
+  test('relocating a button refreshes the cached Windows overlay', () {
+    final a = position(), b = position();
+    b.buttonRects[0][1] -= 1;
+    expect(a.sameAs(b), isTrue);
+    b.buttonRects[0][1] -= 30;
+    expect(a.sameAs(b), isFalse);
   });
   testWidgets('the only start button toggles the Windows monitor',
       (tester) async {

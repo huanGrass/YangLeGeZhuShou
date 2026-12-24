@@ -23,14 +23,18 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
     private val gold = Color.rgb(255, 211, 22)
     private val tip = data["tip"] as? String ?: ""
     private val tipY = ((data["y"] as? Number)?.toFloat() ?: 0f).coerceIn(w * .06f, h - w * .06f)
-    private data class Mark(val x: Float, val y: Float, val size: Float, val label: String, val kind: String)
+    private data class Mark(val x: Float, val y: Float, val size: Float, val label: String,
+                            val kind: String, val width: Float, val height: Float)
     private val marks = (data["marks"] as? List<*>).orEmpty().map { raw ->
         val row = raw as List<*>
+        val d = (row[2] as Number).toFloat()
         Mark((row[0] as Number).toFloat(), (row[1] as Number).toFloat(),
-            (row[2] as Number).toFloat(), row[3] as String, row[4] as String)
+            d, row[3] as String, row[4] as String,
+            (row.getOrNull(5) as? Number)?.toFloat() ?: d * .96f,
+            (row.getOrNull(6) as? Number)?.toFloat() ?: d * .96f)
     }
 
-    private val focus = marks.firstOrNull { it.kind == "first" }
+    private val focus = marks.firstOrNull { it.kind == "first" || it.kind == "tool" }
     // Capture pixels for frame comparisons, physical pixels for window placement.
     // Empty on uncertain boards, where the whole display must still be watched.
     private val watch = (data["watch"] as? List<*>).orEmpty().map {
@@ -91,6 +95,12 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         if (watch.isNotEmpty() && watch.none { it.contains(x, y) }) return true
         if (tip.isNotEmpty() && abs(y - tipY) < w * .05f) return true
         return marks.any {
+            if (it.kind == "tool") {
+                // Sample the button interior to catch dimming. The stroke and
+                // the complete arrow sweep cannot invalidate their own hint.
+                val edge = maxOf(abs(x - it.x) - it.width / 2, abs(y - it.y) - it.height / 2)
+                return@any edge >= -.24f * it.size && edge <= .33f * it.size
+            }
             val dx = (x - it.x) / it.size
             val dy = (y - it.y) / it.size
             val edge = maxOf(abs(dx), abs(dy))
@@ -108,6 +118,7 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         canvas.scale(screenW.toFloat() / w, screenH.toFloat() / h)
         for (i in marks.indices.reversed()) {
             val m = marks[i]
+            if (m.kind == "tool") continue
             val first = m.kind == "first"
             val color = when (m.kind) {
                 "first" -> gold
@@ -140,8 +151,9 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
 
     private fun paintFocus(c: Canvas, m: Mark, gradient: SweepGradient, phase: Float) {
         val d = m.size
-        val r = d * .48f
-        rect.set(m.x - r, m.y - r, m.x + r, m.y + r)
+        val rx = m.width / 2
+        val ry = m.height / 2
+        rect.set(m.x - rx, m.y - ry, m.x + rx, m.y + ry)
         val stroke = (d * .083f).coerceIn(3f, 15f)
         paint.style = Paint.Style.STROKE
         paint.strokeJoin = Paint.Join.ROUND
@@ -157,10 +169,13 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         val distance = .59f + .048f * (1f - cos(phase * 4 * PI).toFloat())
         c.save()
         c.translate(m.x, m.y)
-        c.scale(d, d)
-        c.rotate(-45f)
-        repeat(4) {
+        val dx = rx - .48f * d
+        val dy = ry - .48f * d
+        repeat(4) { i ->
             c.save()
+            c.translate(if (i == 0 || i == 3) -dx else dx, if (i < 2) -dy else dy)
+            c.scale(d, d)
+            c.rotate(-45f + i * 90f)
             c.translate(0f, -distance)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = .061f
@@ -170,7 +185,6 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             paint.color = gold
             c.drawPath(arrow, paint)
             c.restore()
-            c.rotate(90f)
         }
         c.restore()
     }
