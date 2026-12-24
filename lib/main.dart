@@ -115,6 +115,7 @@ class _ReviewState extends State<ReviewPage> {
   Timer? _timer;
   bool _manual = false, _monitor = false, _starting = false, _saving = false;
   bool _mobilePaused = false;
+  String? _lastLiveWarning;
   int _version = 0, _limit = Platform.isAndroid ? 1 : 3;
   Completer<void>? _sampling;
   String _notice = '';
@@ -226,6 +227,10 @@ class _ReviewState extends State<ReviewPage> {
             }
           case 'liveWaiting':
             if (_monitor && !_manual) setState(_waitForBoard);
+          case 'liveWarning':
+            if (_monitor && !_mobilePaused && mounted) {
+              setState(() => _lastLiveWarning = call.arguments as String);
+            }
           case 'liveBank':
             if (_sampling != null) await _sampling!.future;
             return await _planner.templates() ?? Uint8List(0);
@@ -249,6 +254,7 @@ class _ReviewState extends State<ReviewPage> {
 
   void _startSession() {
     _version++;
+    _lastLiveWarning = null;
     _mobilePaused = false;
     _monitor = true;
     _starting = false;
@@ -352,6 +358,8 @@ class _ReviewState extends State<ReviewPage> {
         _accepted = false;
         return {
           'marks': const [],
+          'issue': problem?.title ?? '牌面识别失败',
+          'detail': problem?.detail,
           'tip': '识别异常，请回助手查看',
           'y': b.trayY > 0 ? b.trayY - b.playWidth * .072 : b.height * .7
         };
@@ -360,6 +368,12 @@ class _ReviewState extends State<ReviewPage> {
       final hints = mobileHints(b, _limit);
       return {
         ...hints,
+        'count': b.tiles.length,
+        if (result['intro'] == true) 'intro': true,
+        if (problem != null) ...{
+          'issue': problem.title,
+          'detail': problem.detail
+        },
         if (hints.isNotEmpty && result['outOfSync'] != true)
           'watch': mobileWatchAreas(b),
         'bank': await _planner.templates(),
@@ -515,6 +529,7 @@ class _ReviewState extends State<ReviewPage> {
         running: _monitor,
         starting: _starting,
         notice: _messageText,
+        lastWarning: _lastLiveWarning,
         onResume: _mobilePaused ? _resumeLive : null,
         stats: _status,
         inventory: _items,

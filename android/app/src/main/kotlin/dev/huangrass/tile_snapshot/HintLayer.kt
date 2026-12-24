@@ -66,6 +66,7 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             floatArrayOf(0f,.19f,.315f,.412f,.476f,.5f,.69f,.815f,.912f,.976f,1f))
     }
     private var startTime = 0L
+    var onFirstDraw: (() -> Unit)? = null
 
     @Suppress("DEPRECATION")
     fun show() {
@@ -147,6 +148,10 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             if (isAttachedToWindow) postInvalidateDelayed(32L)
         }
         if (tip.isNotEmpty()) label(canvas, w / 2f, tipY, tip, w * .038f, w * .93f, dark, gold)
+        onFirstDraw?.let { callback ->
+            onFirstDraw = null
+            post { callback() }
+        }
     }
 
     private fun paintFocus(c: Canvas, m: Mark, gradient: SweepGradient, phase: Float) {

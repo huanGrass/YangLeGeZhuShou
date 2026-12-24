@@ -148,6 +148,7 @@ void main() {
                 running: running,
                 starting: state == 'starting',
                 notice: paused ? '系统仍在共享屏幕。' : '',
+                lastWarning: running ? '共享画面为空，请检查屏幕共享' : null,
                 onResume: paused ? () => resumes++ : null,
                 stats: const {'verifiedSteps': 17, 'patterns': 12},
                 inventory: const {},
@@ -163,6 +164,8 @@ void main() {
                 desktop: false)));
         await t.pumpAndSettle();
         expect(t.takeException(), isNull);
+        expect(find.textContaining('最近一次异常'),
+            running ? findsOneWidget : findsNothing);
         expect(find.text('更多').hitTestable(), findsOneWidget);
         expect(find.text('检查更新'), findsOneWidget);
         expect(find.text('仅通过画面提供选牌建议，无法保证通关。').hitTestable(), findsOneWidget);

@@ -11,6 +11,7 @@ class AssistantHome extends StatelessWidget {
     required this.running,
     required this.starting,
     required this.notice,
+    this.lastWarning,
     required this.stats,
     required this.inventory,
     required this.onToggle,
@@ -33,6 +34,7 @@ class AssistantHome extends StatelessWidget {
   });
   final bool running, starting, hasUpdate, desktop, saving;
   final String notice;
+  final String? lastWarning;
   final Map<String, dynamic> stats;
   final Map<String, bool> inventory;
   final VoidCallback? onToggle, onSave, onResume;
@@ -56,6 +58,18 @@ class AssistantHome extends StatelessWidget {
       _heading(context),
       SizedBox(height: compact ? 4 : 12),
       _launcher(compact),
+      if (!desktop && lastWarning != null && issue == null)
+        Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(children: [
+              const Icon(Icons.history_rounded,
+                  size: 16, color: Color(0xff815127)),
+              const SizedBox(width: 6),
+              Expanded(
+                  child: Text('最近一次异常 · $lastWarning',
+                      style: const TextStyle(
+                          fontSize: 13, color: Color(0xff815127)))),
+            ])),
       if (issue != null) ...[const SizedBox(height: 12), _error(issue!)],
       SizedBox(height: compact ? 8 : 14),
       _stats(compact),

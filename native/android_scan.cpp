@@ -24,6 +24,8 @@ Java_dev_huangrass_tile_1snapshot_LiveService_scan(
         if (bytes) env->GetByteArrayRegion(bank, 0, bytes, reinterpret_cast<jbyte*>(refs.data()));
         if (env->ExceptionCheck()) return nullptr;
         const auto b = tiles::read(pixels, w, h, refs.data(), bytes);
+        // No board or pixel data leaves the filter for a blank projection.
+        if (b.error=="blank")return env->NewStringUTF("blank");
         if (!b.error.empty() && !tiles::hasGameEvidence(pixels,b))return env->NewStringUTF("");
         return env->NewStringUTF(tiles::serialize(b).c_str());
     } catch (...) { return nullptr; }

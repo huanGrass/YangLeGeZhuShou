@@ -277,6 +277,10 @@ void _push(BuildContext context, String title, List<Widget> children) {
 void _notes(BuildContext context) {
   const history = [
     (
+      '1.0.3',
+      '修复长屏上方漏牌、木质底槽偏色时识别失败的问题。开局漏识的牌可在画面完整后补齐。安卓点开小羊可查看识别状态，异常持续 3 秒后会显示黄色感叹号。'
+    ),
+    (
       '1.0.2',
       '修复同图重开时盲堆位置偏移、复活后移出再启动助手时进度接不上的问题。更新弹窗新增 QQ 群下载提示。'
     ),

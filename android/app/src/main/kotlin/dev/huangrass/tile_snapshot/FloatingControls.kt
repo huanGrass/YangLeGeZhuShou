@@ -23,8 +23,34 @@ internal class FloatingControls(
     private val screenWidth: Int,
     private val screenHeight: Int,
     private val onPauseChanged: (Boolean) -> Unit,
+    private val onClosed: () -> Unit,
     private val onStop: () -> Unit,
 ) : LinearLayout(context) {
+    companion object {
+        private val menuColor = Color.rgb(12, 55, 48)
+
+        // A queued projection can still contain the expanded pill after
+        // ACTION_UP. Check the existing RGBA sample grid, including when
+        // the menu was dragged to the other edge, before learning any icons.
+        fun menuInFrame(samples: IntArray, width: Int): Boolean {
+            val step = maxOf(4, width / 100)
+            val cols = (width + step - 1) / step
+            var rows = 0
+            for (start in samples.indices step cols) {
+                var matches = 0
+                for (x in start until start + cols) {
+                    val p = samples[x] // little-endian RGBA, red in low byte
+                    if (abs((p and 255) - Color.red(menuColor)) <= 12 &&
+                        abs((p ushr 8 and 255) - Color.green(menuColor)) <= 12 &&
+                        abs((p ushr 16 and 255) - Color.blue(menuColor)) <= 12) matches++
+                }
+                if (matches * 10 >= cols * 3 && matches * 20 < cols * 19) {
+                    if (++rows >= 3) return true
+                } else rows = 0
+            }
+            return false
+        }
+    }
     private val wm = context.getSystemService(WindowManager::class.java)
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (density * n).roundToInt()
@@ -39,6 +65,7 @@ internal class FloatingControls(
     var boardAreas: List<Rect> = emptyList()
     private var paused = false
     private var compact = false
+    private var warning = false
     var touching = false
         private set
     val interacting get() = shown && (touching || expanded)
@@ -53,7 +80,7 @@ internal class FloatingControls(
     }
     private val pill = GradientDrawable().apply {
         cornerRadius = size / 2f
-        setColor(Color.rgb(12, 55, 48))
+        setColor(menuColor)
     }
     private val dock = GradientDrawable().apply {
         setColor(green)
@@ -85,6 +112,23 @@ internal class FloatingControls(
 
     private val pause = action("暂停识别", mint) { onPauseChanged(!paused) }
     private val stop = action("停止共享", Color.rgb(255, 193, 174), onStop)
+    private val status = TextView(context).apply {
+        text = "等待游戏画面"
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        if (android.os.Build.VERSION.SDK_INT >= 26)
+            setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+    }
+    private val menu = LinearLayout(context).apply {
+        orientation = VERTICAL
+        addView(status, LayoutParams(LayoutParams.MATCH_PARENT, dp(26)))
+        val row = LinearLayout(context)
+        row.addView(pause, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        row.addView(stop, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+    }
     private val handle = object : View(context) {
         private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
         private val logo = requireNotNull(context.getDrawable(R.drawable.tile_art))
@@ -108,6 +152,12 @@ internal class FloatingControls(
                 brush.color = gold
                 canvas.drawRoundRect(15f, 14f, 21f, 34f, 2f, 2f, brush)
                 canvas.drawRoundRect(27f, 14f, 33f, 34f, 2f, 2f, brush)
+            } else if (warning) {
+                brush.color = gold
+                canvas.drawCircle(24f, 24f, 20f, brush)
+                brush.color = Color.rgb(78, 45, 0)
+                canvas.drawRoundRect(21f, 10f, 27f, 28f, 3f, 3f, brush)
+                canvas.drawCircle(24f, 34f, 3f, brush)
             } else {
                 val inset = if (width < height) 3 else 6
                 logo.setBounds(inset, inset, 48 - inset, 48 - inset)
@@ -144,6 +194,7 @@ internal class FloatingControls(
                     else {
                         dockRight = params.x + params.width / 2 >= screenWidth / 2
                         expand(false)
+                        onClosed()
                     }
                 }
             }
@@ -153,22 +204,28 @@ internal class FloatingControls(
 
     init {
         orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         layoutDirection = LAYOUT_DIRECTION_LTR
-        addView(pause, LayoutParams(0, size, 1f))
-        addView(stop, LayoutParams(0, size, 1f))
+        addView(menu, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(handle, LayoutParams(size, size))
+    }
+
+    fun setStatus(text: String, alert: Boolean) {
+        if (status.text == text && warning == alert) return
+        warning = alert
+        status.text = text
+        status.setTextColor(if (alert) gold else Color.WHITE)
+        if (!expanded) handle.contentDescription = "羊了个助手，$text，点按展开"
+        handle.invalidate()
     }
 
     private fun expand(open: Boolean) {
         removeCallbacks(fold)
+        val wasOpen = expanded
         expanded = open
         // Reorder children explicitly. Android can ignore RTL requests in
         // apps without RTL support, moving a left-hand handle on expansion.
-        if (open) {
-            bringChildToFront(if (dockRight) pause else stop)
-            bringChildToFront(if (dockRight) stop else pause)
-            if (dockRight) bringChildToFront(handle)
-        }
+        if (open) bringChildToFront(if (dockRight) handle else menu)
         background = if (open) pill else null
         val small = compact && !open
         val gap = if (small) 0 else pad
@@ -179,18 +236,19 @@ internal class FloatingControls(
         }
         handle.background = if (small) dock else circle
         handle.layoutParams = LayoutParams(if (small) tab else size, size)
-        params.width = if (open) minOf(dp(242), screenWidth - pad * 2) else if (small) tab else size
+        params.width = if (open) minOf(dp(260), screenWidth - pad * 2) else if (small) tab else size
+        params.height = if (open) dp(72) else size
+        params.y = params.y.coerceAtMost(maxOf(0, screenHeight - params.height))
         params.x = if (dockRight) screenWidth - params.width - gap else gap
-        pause.visibility = if (open) VISIBLE else GONE
-        stop.visibility = pause.visibility
+        menu.visibility = if (open) VISIBLE else GONE
         handle.contentDescription = when {
             open -> "收起羊了个助手"
             paused -> "羊了个助手，识别已暂停，点按展开"
-            compact -> "羊了个助手，正在识别，点按展开"
-            else -> "羊了个助手，等待开局，点按展开"
+            else -> "羊了个助手，${status.text}，点按展开"
         }
         updateWindow()
         if (open) postDelayed(fold, 5000)
+        else if (wasOpen && !touching) onClosed()
     }
 
     private fun updateWindow() {

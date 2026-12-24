@@ -61,12 +61,15 @@ bool dark(Color p){
 int lip(Color p){
     if(std::abs(p.r-107)<10 && std::abs(p.g-102)<10 && std::abs(p.b-96)<10) return 1;
     if(std::abs(p.r-124)<23 && std::abs(p.g-205)<23 && std::abs(p.b-36)<23) return 2;
-    if(std::abs(p.r-194)<18 && std::abs(p.g-129)<16 && std::abs(p.b-45)<14) return 3;
+    // Screen/video conversion can lift the blue channel on the wooden skin.
+    // Keep the long centered rim and the contrast between green and blue.
+    if(std::abs(p.r-194)<18 && std::abs(p.g-129)<16 && p.b>=32 &&
+       (p.b<=58 || (p.b<=70 && p.g-p.b>=60))) return 3;
     return 0;
 }
 bool empty(Color p,bool wood){
     // Brown is also common in icons. Only test this palette below a wooden rim.
-    if(wood)return std::abs(p.r-150)<15 && std::abs(p.g-91)<14 && std::abs(p.b-27)<13;
+    if(wood)return p.r>=136 && p.r<=168 && p.g>=78 && p.g<=111 && p.b>=15 && p.b<=50;
     return (std::abs(p.r-85)<13 && std::abs(p.g-81)<13 && std::abs(p.b-77)<13)
         || (p.r>=25 && p.r<=150 && p.g>=115 && p.g<=225 && p.b<=65
             && p.g-p.r>=46 && p.g-p.b>=90)
@@ -479,7 +482,10 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
         b.hand.push_back(f);
         b.slots.push_back({x,y,s,f});b.slots.back().bolt=bolt;
     }
-    int top=max(h/10,tr.y-int(1.36*tr.w)),bottom=tr.y-int(.04*tr.w);
+    // On tall phones the tray stays near the bottom, but the rows of tiles
+    // move up. Use the same header exclusion as boardFeatures. A cut through
+    // even part of a top tile can silently discard an entire row.
+    const int top=h/10,bottom=tr.y-int(.04*tr.w);
     auto parts=components(im,top,bottom);
     if(parts.size()>512)return fail("motion");
     std::vector<int> spans;

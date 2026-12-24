@@ -56,6 +56,21 @@ function restartedAfterExit(last,input) {
     return overlap.length*4<Math.min(before.length,after.length);
 }
 
+// A menu may cover a whole row during the initial deal. Only complete an
+// untouched, empty opening when every old playable face is still in place.
+// This is a better observation of step zero, not a restart or a move.
+function completesOpening(last,input) {
+    const prev=last?.frame?.view;
+    if(!prev || last.steps!==0 || !isOpening(prev) || !isOpening(input) ||
+       input.spent?.length || input.pendingShuffle || last.repeatChoices?.length ||
+       last.history?.pendingReveal || Math.abs(prev.pitch-input.pitch)>4)return false;
+    const before=prev.cards.filter(c=>!c.parents.length);
+    const after=input.cards.filter(c=>!c.parents.length);
+    return before.length>=5 && after.length>before.length &&
+        before.every(p=>after.some(c=>p.face===c.face && !!p.blind===!!c.blind &&
+            Math.max(Math.abs(c.x-p.x),Math.abs(c.y-p.y))<input.pitch*.12));
+}
+
 function recommend(input,Session) {
     if (input.victory) {
         const result=!partial && game?.finish();
@@ -76,10 +91,11 @@ function recommend(input,Session) {
     // An unchanged empty tray alone cannot distinguish a late animation
     // from a replay. Keep the last verified still until a confirmed opening.
     const last=game??partial;
-    if (restartedAfterExit(last,input) ||
+    const completed=completesOpening(last,input);
+    if (completed || restartedAfterExit(last,input) ||
         (newOpening(input) && (!last?.retry || last.frame?.view.tray.length ||
                               replacedOpening(last,input)))) {
-        if(last){
+        if(last && !completed){
             input.items={revive:true,move_out:true,undo:true,shuffle:true};
             input.undoFace=null;
             input.pendingShuffle=false;
@@ -91,7 +107,7 @@ function recommend(input,Session) {
         game=new Session(input,history);
         partial=null;
         const result=game.advise(input);
-        return last ? {...result,newOpening:true} : result;
+        return last && !completed ? {...result,newOpening:true} : result;
     }
     // A gap or an ambiguous transition must not advance the last verified
     // board. A later observation may still identify the missing action.

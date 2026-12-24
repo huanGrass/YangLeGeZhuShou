@@ -132,6 +132,33 @@ void main() {
         ],
         'observed': cards,
       });
+  test('tall phone tutorial stays separate from the next full board', () {
+    final play = Play(create());
+    final grid = [
+      for (final y in [660, 875, 1051])
+        for (final x in [287, 450, 612]) card(x, y, (x + y) % 3 + 1)
+    ];
+    Board tall(List<Json> group) => Board({
+          'w': 900,
+          'h': 2000,
+          'pitch': 107,
+          'trayY': 1631,
+          'hand': <int>[],
+          'error': '',
+          'order': <int>[],
+          'patterns': '',
+          'cards': [
+            for (final c in group) [c['x'], c['y'], 107, c['face'], 0]
+          ],
+          'observed': group,
+        });
+    expect(play.analyze(tall(grid), {})['intro'], true);
+    expect(play.analyze(tall(grid.take(2).toList()), {})['intro'], true);
+    expect(play.bank, isEmpty);
+    expect(tall([card(150, 660, 1), ...grid.skip(1)]).introductory(), false);
+    expect(
+        play.analyze(scan([...exposed, ...covered]), {})['intro'], isNot(true));
+  }, skip: skip);
   test('intro is ignored through the last pick and never creates a checkpoint',
       () {
     final engine = create();
@@ -268,6 +295,22 @@ void main() {
     expect(recovered['verifiedSteps'], 1);
     expect(recovered['outOfSync'], isNot(true));
   }, skip: skip);
+  test('a partially covered opening can gain rows without losing inventory',
+      () {
+    final play = Play(create());
+    play.analyze(scan(dense.skip(5).toList()), {
+      'items': {'revive': false}
+    });
+    final result = play.analyze(scan(dense), {});
+    expect(result['outOfSync'], isNot(true));
+    expect(result['newOpening'], isNot(true));
+    expect(result['verifiedSteps'], 0);
+    expect(result['index'], isNotNull);
+    expect(result['inventory']['revive'], false);
+    final next = play.analyze(scan(dense.skip(1).toList(), hand: [1]), {});
+    expect(next['verifiedSteps'], 1);
+  }, skip: skip);
+
   test('an untouched small opening does not block a new 32-tile board', () {
     final engine = create();
     final small = engine.evaluate(view(tutorial, []));

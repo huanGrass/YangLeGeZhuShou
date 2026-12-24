@@ -102,6 +102,37 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
     return tiles::read(buf.data(),w,h,bank,bytes);
 }
 void customPatterns() {
+    // A 20:9 phone with a wooden tray. The old tray-relative crop started
+    // at row 344, missing the top row and cutting through the second.
+    {
+        constexpr int w=576,h=1280;
+        std::vector<uint8_t> pixels(w*h*4,255);
+        auto rect=[&](int x,int y,int dx,int dy,int rgb){
+            for(int j=y;j<y+dy;++j)for(int i=x;i<x+dx;++i){
+                auto p=pixels.data()+4*(j*w+i);
+                p[0]=rgb>>16;p[1]=rgb>>8;p[2]=rgb;
+            }
+        };
+        rect(0,0,w,h,0xc5fa89);
+        rect(27,1034,522,10,0xc2812d);
+        rect(20,1044,536,88,0x965b1b);
+        for(int y:{55,249,318,491,560,699})for(int x=115;x<470;x+=69){
+            rect(x-32,y-32,64,64,0xf6ffcd);
+            rect(x-10,y-20,20,40,0x105e62);
+        }
+        auto b=tiles::read(pixels.data(),w,h);
+        check(b.error.empty() && b.cards.size()==30 && b.hand.empty() &&
+              b.cards.front().y==249 && b.cards.back().y==699,
+              "read all rows on a tall screen without reading header icons");
+        rect(27,1034,522,10,0xce8a43);
+        rect(20,1044,536,88,0xa0692c);
+        b=tiles::read(pixels.data(),w,h);
+        check(b.error.empty() && b.cards.size()==30 && b.hand.empty(),
+              "wood tray after video color conversion");
+        rect(135,1075,12,12,0x105e62);
+        check(tiles::read(pixels.data(),w,h).error=="slot",
+              "a tinted tray still needs a uniform empty interior");
+    }
     const auto tools=customScan(false,false,21);
     check(tools.buttons[0]==1 && tools.buttons[1]==0,"detect available and dim buttons above an inset");
     const auto& box=tools.buttonRects[0];

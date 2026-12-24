@@ -111,7 +111,11 @@ class Board {
       for (final tile in tiles)
         ((tile.x - center) / pitch, (trayY - tile.y) / pitch)
     ];
-    if (points.any((p) => p.$1.abs() > 2.22 || p.$2 < 3.65 || p.$2 > 8.65))
+    // The same tutorial grid sits higher above the tray on tall phones.
+    // Fit one vertical translation to the whole grid, never to each tile.
+    final tall = height >= playWidth * 2;
+    if (points.any((p) =>
+        p.$1.abs() > 2.22 || p.$2 < 3.65 || p.$2 > (tall ? 10.65 : 8.65)))
       return false;
     // Previously covered halves of the same stacks can become playable.
     if (alreadyWaiting) return true;
@@ -120,7 +124,10 @@ class Board {
     final columns = <int>{};
     final rows = <int>{};
     bool columnsMatch = true;
-    for (final (x, y) in points) {
+    final highest = points.map((p) => p.$2).reduce((a, b) => a > b ? a : b);
+    final shift = tall && highest > 8.65 ? highest - 7.84 : 0.0;
+    for (final (x, rawY) in points) {
+      final y = rawY - shift;
       final column = (x / 1.48).round();
       final row = y < 5
           ? 0
@@ -133,6 +140,7 @@ class Board {
       rows.add(row);
     }
     if (columnsMatch && columns.length == 3 && rows.length >= 2) return true;
+    if (shift > 0) return false;
 
     // A sparse endgame is not enough. Require a centered, symmetric opening
     // with distinct upper/lower groups and only a few kinds of ordinary tiles.
