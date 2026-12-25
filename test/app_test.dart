@@ -33,7 +33,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   testWidgets(
-      'the Windows dashboard fits without scrolling and exposes updates directly',
+      'the Windows dashboard fits without scrolling and exposes troubleshooting',
       (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     for (final size in const [
@@ -47,8 +47,8 @@ void main() {
       await tester.pumpAndSettle();
       for (final label in [
         '启动提示',
-        '根据画面和地图提供建议，无法保证通关。',
-        '检查更新',
+        '分析牌局，推荐当前最优走法。',
+        '疑难解答',
         '本地图案',
         '当前玩法',
         '自动',
@@ -59,6 +59,7 @@ void main() {
         '撤回',
         '洗牌',
         '地图记忆',
+        '预览',
         '更换图案包'
       ]) {
         expect(find.text(label).hitTestable(), findsOneWidget);
@@ -88,7 +89,8 @@ void main() {
       await tester.pumpWidget(const TileApp());
       await tester.pumpAndSettle();
       expect(find.text('羊了个助手'), findsOneWidget);
-      expect(find.text('检查更新').hitTestable(), findsOneWidget);
+      expect(find.text('疑难解答').hitTestable(), findsOneWidget);
+      expect(find.text('检查更新'), findsNothing);
       expect(find.text('启动提示').hitTestable(), findsOneWidget);
       expect(find.text('可用道具').hitTestable(), findsOneWidget);
       expect(find.text('连续推荐'), findsNothing);

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tile_snapshot/mobile.dart';
 import 'package:tile_snapshot/home.dart';
 import 'package:tile_snapshot/round.dart';
+import 'package:tile_snapshot/updates.dart';
 
 Board sample() => Board({
       'w': 900,
@@ -19,7 +20,125 @@ Board sample() => Board({
       'order': []
     });
 
+Widget _dashboard({
+  bool desktop = false,
+  bool waiting = false,
+  double scale = 1,
+  bool hasUpdate = false,
+  VoidCallback? onUpdates,
+}) =>
+    MaterialApp(
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!),
+        home: AssistantHome(
+            desktop: desktop,
+            running: waiting,
+            starting: false,
+            notice: waiting ? '等待游戏牌面…' : '',
+            showWaitingHelp: waiting,
+            stats: const {},
+            inventory: const {},
+            rule: 'auto',
+            limit: 1,
+            onRule: null,
+            onLimit: (_) {},
+            onItem: null,
+            onReset: null,
+            onChangeSkin: null,
+            onToggle: () {},
+            hasUpdate: hasUpdate,
+            onUpdates: onUpdates ?? () {}));
+
 void main() {
+  testWidgets('mobile version wraps below the title when space runs out',
+      (t) async {
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    for (final (width, scale, wraps) in [
+      (412.0, 1.0, false),
+      (320.0, 1.0, true),
+      (390.0, 1.4, true),
+      (320.0, 2.0, true),
+    ]) {
+      await t.binding.setSurfaceSize(Size(width, 760));
+      await t.pumpWidget(_dashboard(scale: scale));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final name = t.getRect(find.text(appName));
+      final version = t.getRect(find.text('v$appVersion'));
+      expect(version.top >= name.bottom, wraps, reason: '$width at $scale');
+      expect(name.width, greaterThan(75));
+      expect(version.height, lessThan(name.height));
+      expect(find.text('疑难解答').hitTestable(), findsOneWidget);
+      expect(find.text('更多').hitTestable(), findsOneWidget);
+    }
+  });
+
+  testWidgets('only More shows the update dot and opens the update action',
+      (t) async {
+    var checks = 0;
+    await t.pumpWidget(_dashboard());
+    final badge =
+        find.ancestor(of: find.text('更多'), matching: find.byType(Badge));
+    expect(t.widget<Badge>(badge).isLabelVisible, isFalse);
+    await t.pumpWidget(_dashboard(hasUpdate: true, onUpdates: () => checks++));
+    expect(t.widget<Badge>(badge).isLabelVisible, isTrue);
+    await t.tap(find.text('更多'));
+    await t.pumpAndSettle();
+    expect(checks, 0);
+    expect(t.getCenter(find.text('检查更新')).dy,
+        lessThan(t.getCenter(find.text('版本说明')).dy));
+    await t.tap(find.text('检查更新'));
+    expect(checks, 1);
+  });
+
+  testWidgets('troubleshooting expands answers and filters the Android topic',
+      (t) async {
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.binding.setSurfaceSize(const Size(340, 640));
+    for (final desktop in [true, false]) {
+      await t.pumpWidget(_dashboard(desktop: desktop));
+      expect(
+          find.text('v$appVersion'), desktop ? findsNothing : findsOneWidget);
+      await t.tap(find.text('疑难解答'));
+      await t.pumpAndSettle();
+      expect(find.byType(ExpansionTile), findsNWidgets(desktop ? 1 : 2));
+      expect(find.textContaining('等待游戏画面'),
+          desktop ? findsNothing : findsOneWidget);
+      for (final (question, answer) in [
+        if (!desktop) ('等待游戏画面', '悬浮窗权限'),
+        ('玩到一半', '经典主题'),
+      ]) {
+        expect(find.textContaining(answer), findsNothing);
+        await t.tap(find.textContaining(question));
+        await t.pumpAndSettle();
+        expect(find.textContaining(answer), findsOneWidget);
+        await t.tap(find.textContaining(question));
+        await t.pumpAndSettle();
+        expect(find.textContaining(answer), findsNothing);
+      }
+      await t.tap(find.text('返回'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+  });
+
+  testWidgets('waiting shortcut goes directly to the screen sharing answer',
+      (t) async {
+    await t.pumpWidget(_dashboard());
+    expect(find.textContaining('查看解决方法'), findsNothing);
+    await t.pumpWidget(_dashboard(waiting: true));
+    await t.tap(find.textContaining('查看解决方法'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('悬浮窗权限'), findsOneWidget);
+    expect(find.textContaining('屏幕共享保护'), findsOneWidget);
+    expect(find.textContaining('经典主题'), findsNothing);
+    await t.tap(find.text('返回'));
+    await t.pumpAndSettle();
+    expect(find.text('停止提示并结束共享'), findsOneWidget);
+  });
+
   test(
       'Android watches unranked tiles and all tray slots, excluding the header',
       () {
@@ -42,7 +161,7 @@ void main() {
     expect(mobileWatchAreas(b), isEmpty);
   });
 
-  test('the app disclaimer stays out of Android game hints', () {
+  test('the home description stays out of Android game hints', () {
     final b = sample()..apply({'index': 1});
     final normal = mobileHints(b, 1);
     expect(normal.keys, unorderedEquals(['marks', 'tip', 'y']));
@@ -175,8 +294,10 @@ void main() {
         expect(find.textContaining('最近一次异常'),
             running ? findsOneWidget : findsNothing);
         expect(find.text('更多').hitTestable(), findsOneWidget);
-        expect(find.text('检查更新'), findsOneWidget);
-        expect(find.text('根据画面和地图提供建议，无法保证通关。').hitTestable(), findsOneWidget);
+        expect(find.text('疑难解答').hitTestable(), findsOneWidget);
+        expect(find.text('v$appVersion').hitTestable(), findsOneWidget);
+        expect(find.text('检查更新'), findsNothing);
+        expect(find.text('分析牌局，推荐当前最优走法。').hitTestable(), findsOneWidget);
         expect(find.textContaining('截图需手动保存'), findsNothing);
         expect(find.text('请确认悬浮窗和屏幕共享权限。'),
             state == 'starting' ? findsOneWidget : findsNothing);
@@ -235,6 +356,7 @@ void main() {
         onLimit: (limit) => events.add('limit $limit'),
         onItem: events.add,
         onReset: () => events.add('reset'),
+        onPreview: () => events.add('preview'),
         onChangeSkin: () => events.add('skin'),
         onUpdates: () {},
         onToggle: () {},
@@ -243,11 +365,11 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('3 / 4'), findsOneWidget);
-      final disclaimer = find.text('根据画面和地图提供建议，无法保证通关。');
-      expect(disclaimer.hitTestable(), findsOneWidget);
-      expect(t.getTopLeft(disclaimer).dy,
+      final description = find.text('分析牌局，推荐当前最优走法。');
+      expect(description.hitTestable(), findsOneWidget);
+      expect(t.getTopLeft(description).dy,
           greaterThan(t.getBottomLeft(find.bySubtype<FilledButton>()).dy));
-      expect(t.getBottomLeft(disclaimer).dy,
+      expect(t.getBottomLeft(description).dy,
           lessThan(t.getTopLeft(find.text('本局统计')).dy));
       expect(
           find.image(const AssetImage('assets/app_icon.png')), findsOneWidget);
@@ -268,6 +390,7 @@ void main() {
         '撤回',
         '洗牌',
         '清空本局',
+        '预览',
         '更换图案包'
       ]) {
         expect(find.text(name).hitTestable(), findsOneWidget);
@@ -282,6 +405,7 @@ void main() {
         'undo',
         'shuffle',
         'reset',
+        'preview',
         'skin'
       ]);
     }

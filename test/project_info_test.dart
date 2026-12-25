@@ -10,6 +10,8 @@ import 'package:tile_snapshot/updates.dart';
 
 const _gift = 'assets/wechat-appreciation.jpg';
 
+void _ignoreUpdates() {}
+
 void main() {
   testWidgets('More and Back keep the current home selection', (t) async {
     t.view.devicePixelRatio = 1;
@@ -21,6 +23,7 @@ void main() {
     await t.tap(find.text('更多'));
     await t.pumpAndSettle();
     expect(find.text('项目信息'), findsOneWidget);
+    expect(find.text('检查更新').hitTestable(), findsOneWidget);
     expect(find.text('v$appVersion'), findsOneWidget);
     expect(find.text('启动提示'), findsNothing);
     expect(find.text('开源许可'), findsNothing);
@@ -34,7 +37,8 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('返回'));
     await t.pumpAndSettle();
-    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.text('检查更新'), findsNothing);
+    expect(find.text('疑难解答'), findsOneWidget);
     expect(
         t
             .widgetList<Semantics>(find.ancestor(
@@ -50,6 +54,7 @@ void main() {
     await t.pumpWidget(MaterialApp(
         home: ProjectInfoPage(
             desktop: false,
+            onUpdates: _ignoreUpdates,
             openLink: (path) async {
               paths.add(path);
               throw const FormatException();
@@ -89,6 +94,7 @@ void main() {
       await t.pumpWidget(MaterialApp(
           home: ProjectInfoPage(
               desktop: desktop,
+              onUpdates: _ignoreUpdates,
               qqGroup: group,
               openLink: (path) async => paths.add(path))));
       await t.pumpAndSettle();
@@ -108,8 +114,9 @@ void main() {
   }
 
   testWidgets('no feedback row without a QQ group number', (t) async {
-    await t.pumpWidget(
-        const MaterialApp(home: ProjectInfoPage(desktop: true, qqGroup: '')));
+    await t.pumpWidget(const MaterialApp(
+        home: ProjectInfoPage(
+            desktop: true, onUpdates: _ignoreUpdates, qqGroup: '')));
     await t.pumpAndSettle();
     expect(find.text('问题反馈'), findsNothing);
     expect(find.text('QQ 群'), findsNothing);
@@ -129,7 +136,8 @@ void main() {
     addTearDown(() =>
         messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     await t.pumpWidget(const MaterialApp(
-        home: ProjectInfoPage(desktop: false, qqGroup: '1234567890')));
+        home: ProjectInfoPage(
+            desktop: false, onUpdates: _ignoreUpdates, qqGroup: '1234567890')));
     await t.pumpAndSettle();
     await t.tap(find.byIcon(Icons.copy_rounded));
     await t.pumpAndSettle();
@@ -151,8 +159,8 @@ void main() {
       return '相册';
     });
     addTearDown(() => messenger.setMockMethodCallHandler(images, null));
-    await t
-        .pumpWidget(const MaterialApp(home: ProjectInfoPage(desktop: false)));
+    await t.pumpWidget(const MaterialApp(
+        home: ProjectInfoPage(desktop: false, onUpdates: _ignoreUpdates)));
     if (!File(_gift).existsSync()) {
       await t.pumpAndSettle();
       expect(find.text('支持作者'), findsNothing);

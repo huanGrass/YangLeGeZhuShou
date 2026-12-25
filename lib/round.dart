@@ -178,9 +178,96 @@ class Board {
     if (faces.isEmpty) return false;
     final diff = changesFrom(prior);
     if (diff == null) return true;
-    return faces.any((face) =>
+    final possibleStack = faces.any((face) =>
         diff.hand.where((f) => f == face).length !=
         prior.hand.where((f) => f == face).length);
+    return possibleStack && !_clearBoardPick(prior, diff.hand, diff.gone);
+  }
+
+  // A matching symbol alone does not mean a stack was touched. Skip only
+  // the additional stack delay. The planner still validates the full move.
+  bool _clearBoardPick(Board prior, List<int> alignedHand, List<Tile> gone) {
+    if (gone.length != 1 ||
+        prior.advice['outOfSync'] == true ||
+        prior.hand.length >= 7 ||
+        unlinkedCount != 0 ||
+        prior.unlinkedCount != 0 ||
+        boltSlots.contains(1) ||
+        prior.boltSlots.contains(1) ||
+        client != prior.client ||
+        width != prior.width ||
+        height != prior.height ||
+        limited != prior.limited ||
+        pitch <= 0 ||
+        pitch != prior.pitch ||
+        playWidth != prior.playWidth ||
+        left != prior.left ||
+        trayY != prior.trayY ||
+        buttons.join(',') != prior.buttons.join(',') ||
+        prior.observed.length < prior.tiles.length ||
+        observed.length < tiles.length) return false;
+    final picked = gone.single;
+    final source = prior.observed[prior.tiles.indexOf(picked)];
+    if (source['blind'] != false ||
+        source['reserve'] != false ||
+        source['gold'] != null ||
+        source['face'] != picked.face ||
+        source['x'] != picked.x ||
+        source['y'] != picked.y ||
+        source['parents'] is! List ||
+        (source['parents'] as List).isNotEmpty) return false;
+
+    // A pan can leave the stack at its old screen position as it slides.
+    // Require a stationary board and allow new tops only below the pick.
+    final tolerance = (pitch * .055).clamp(1.0, 3.0);
+    final remaining = tiles.toSet();
+    for (final old in prior.tiles) {
+      if (old == picked) continue;
+      final i = tiles.indexWhere((t) =>
+          (t.x - old.x).abs() <= tolerance && (t.y - old.y).abs() <= tolerance);
+      if (i < 0 || !remaining.remove(tiles[i])) return false;
+    }
+    for (final tile in remaining) {
+      final dx = (tile.x - picked.x).abs(), dy = (tile.y - picked.y).abs();
+      if (dx >= pitch ||
+          dy >= pitch ||
+          (dx < pitch * .22 && dy < pitch * .22)) {
+        return false;
+      }
+    }
+
+    final expected = [...prior.hand];
+    final at = expected.indexOf(picked.face);
+    if (at < 0) {
+      expected.add(picked.face);
+    } else if (at == expected.lastIndexOf(picked.face)) {
+      expected.insert(at, picked.face);
+    } else {
+      expected.removeWhere((f) => f == picked.face);
+    }
+    if (expected.join(',') != alignedHand.join(',')) return false;
+
+    // changesFrom already aligned the surviving faces across template IDs.
+    // Also require unchanged stack geometry, edges and reserve columns.
+    final special = observed
+        .take(tiles.length)
+        .where((c) => c['blind'] == true || c['reserve'] == true)
+        .toList();
+    for (final c in prior.observed.take(prior.tiles.length)) {
+      if (c['blind'] != true && c['reserve'] != true) continue;
+      final i = special.indexWhere((n) =>
+          n['x'] == c['x'] &&
+          n['y'] == c['y'] &&
+          n['blind'] == c['blind'] &&
+          n['reserve'] == c['reserve']);
+      if (i < 0) return false;
+      final n = special.removeAt(i);
+      if (n['gold'] != c['gold'] ||
+          n['marked'] != c['marked'] ||
+          jsonEncode(n['stack']) != jsonEncode(c['stack']) ||
+          jsonEncode(n['rim']) != jsonEncode(c['rim'])) return false;
+    }
+    return special.isEmpty;
   }
 
   // Round state stores only the confirmed board. Each scan is classified

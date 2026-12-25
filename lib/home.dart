@@ -3,7 +3,7 @@ import 'failure.dart';
 import 'preview.dart';
 import 'project_info.dart';
 import 'session.dart';
-import 'updates.dart' show appName;
+import 'updates.dart' show appName, appVersion;
 
 class AssistantHome extends StatelessWidget {
   const AssistantHome({
@@ -11,6 +11,7 @@ class AssistantHome extends StatelessWidget {
     required this.running,
     required this.starting,
     required this.notice,
+    this.showWaitingHelp = false,
     this.lastWarning,
     required this.stats,
     this.cloudStatus,
@@ -24,6 +25,8 @@ class AssistantHome extends StatelessWidget {
     required this.onLimit,
     required this.onItem,
     required this.onReset,
+    this.patternCount,
+    this.onPreview,
     required this.onChangeSkin,
     this.canFinish = false,
     required this.onUpdates,
@@ -36,6 +39,7 @@ class AssistantHome extends StatelessWidget {
   });
   final bool running, starting, hasUpdate, desktop, saving;
   final String notice;
+  final bool showWaitingHelp;
   final String? lastWarning;
   final Map<String, dynamic> stats;
   final String? cloudStatus;
@@ -47,7 +51,8 @@ class AssistantHome extends StatelessWidget {
   final bool canFinish;
   final ValueChanged<String>? onRule, onItem;
   final ValueChanged<int> onLimit;
-  final VoidCallback? onReset, onChangeSkin;
+  final int? patternCount;
+  final VoidCallback? onReset, onPreview, onChangeSkin;
   final VoidCallback onUpdates;
   final Widget? recovery;
   final FrameIssue? issue;
@@ -61,7 +66,7 @@ class AssistantHome extends StatelessWidget {
     final content = Column(mainAxisSize: MainAxisSize.min, children: [
       _heading(context),
       SizedBox(height: compact ? 4 : 12),
-      _launcher(compact),
+      _launcher(context, compact),
       if (!desktop && lastWarning != null && issue == null)
         Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -104,36 +109,72 @@ class AssistantHome extends StatelessWidget {
                           })))));
   }
 
-  Widget _heading(BuildContext context) => Row(children: [
-        Image.asset('assets/app_icon.png',
-            width: 36, height: 36, excludeFromSemantics: true),
-        const SizedBox(width: 10),
-        Expanded(
-            child: _fit(const Text(appName,
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19)))),
-        Badge(
-          isLabelVisible: hasUpdate,
-          child: TextButton(
-              style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8)),
-              onPressed: onUpdates,
-              child: const Text('检查更新')),
-        ),
+  Widget _heading(BuildContext context) {
+    final title = _fit(const Text(appName,
+        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19)));
+    final identity = desktop
+        ? title
+        : Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+                title,
+                _fit(Text('v$appVersion',
+                    textScaler: MediaQuery.textScalerOf(context)
+                        .clamp(maxScaleFactor: 1.2),
+                    style: const TextStyle(
+                        color: muted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500))),
+              ]);
+    return LayoutBuilder(
+        builder: (context, size) => Row(children: [
+              Image.asset('assets/app_icon.png',
+                  width: 36, height: 36, excludeFromSemantics: true),
+              const SizedBox(width: 10),
+              Expanded(child: identity),
+              // Leave room for the title even at the largest system font size.
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: size.maxWidth * .54),
+                child: _headingActions(context),
+              ),
+            ]));
+  }
+
+  Widget _headingActions(BuildContext context) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Flexible(
+            flex: 6,
+            child: TextButton(
+                style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8)),
+                onPressed: () => showTroubleshooting(context, desktop: desktop),
+                child: _fit(const Text('疑难解答')))),
         const SizedBox(width: 4),
-        TextButton(
-          onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
-              builder: (_) => ProjectInfoPage(desktop: desktop))),
-          style: TextButton.styleFrom(
-              minimumSize: const Size(56, 34),
-              padding: const EdgeInsets.only(left: 11, right: 5),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-              backgroundColor: mint),
-          child: const Row(mainAxisSize: MainAxisSize.min, children: [
-            Text('更多', style: TextStyle(fontWeight: FontWeight.w600)),
-            Icon(Icons.chevron_right_rounded, size: 17),
-          ]),
-        ),
+        Flexible(
+            flex: 5,
+            child: Badge(
+              isLabelVisible: hasUpdate,
+              smallSize: 8,
+              alignment: const Alignment(.85, -.72),
+              child: TextButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                        builder: (_) => ProjectInfoPage(
+                            desktop: desktop, onUpdates: onUpdates))),
+                style: TextButton.styleFrom(
+                    minimumSize: const Size(56, 34),
+                    padding: const EdgeInsets.only(left: 11, right: 5),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    backgroundColor: mint),
+                child:
+                    _fit(const Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text('更多', style: TextStyle(fontWeight: FontWeight.w600)),
+                  Icon(Icons.chevron_right_rounded, size: 17),
+                ])),
+              ),
+            )),
       ]);
 
   Widget _error(FrameIssue issue) => Container(
@@ -173,7 +214,7 @@ class AssistantHome extends StatelessWidget {
         if (recovery != null) ...[const SizedBox(height: 7), recovery!],
       ]));
 
-  Widget _launcher(bool compact) {
+  Widget _launcher(BuildContext context, bool compact) {
     final paused = onResume != null;
     final status = starting
         ? '等待系统授权'
@@ -237,6 +278,16 @@ class AssistantHome extends StatelessWidget {
                 style: const TextStyle(
                     fontSize: 13, height: 1.5, color: Color(0xffd2e9de))),
           ],
+          if (showWaitingHelp)
+            TextButton(
+                onPressed: () => showTroubleshooting(context,
+                    desktop: false, expandWaiting: true),
+                style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero, foregroundColor: gold),
+                child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(child: Text('查看解决方法')),
+                  Icon(Icons.chevron_right_rounded, size: 18),
+                ])),
           SizedBox(
               height: compact
                   ? 7
@@ -266,7 +317,7 @@ class AssistantHome extends StatelessWidget {
                           fontWeight: FontWeight.w800, fontSize: 17)))),
           SizedBox(height: compact ? 5 : 9),
           const Center(
-              child: Text('根据画面和地图提供建议，无法保证通关。',
+              child: Text('分析牌局，推荐当前最优走法。',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                       fontSize: 13, height: 1.4, color: Color(0xffc2ded3)))),
@@ -400,8 +451,8 @@ class AssistantHome extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 5),
           minimumSize: Size(0, _height),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-      child: Text(title,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)));
+      child: _fit(Text(title,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))));
 
   Widget _options<T>(
           Map<T, String> choices, T selected, ValueChanged<T>? change) =>
@@ -485,27 +536,38 @@ class AssistantHome extends StatelessWidget {
   }
 
   Widget _patterns() {
-    final count = stats['patterns'] as int?;
-    return Row(children: [
-      Expanded(
-          child: LayoutBuilder(
-              builder: (_, size) => Row(children: [
-                    ConstrainedBox(
-                        constraints:
-                            BoxConstraints(maxWidth: size.maxWidth * .60),
-                        child: _fit(Text(count == null ? '未读取' : '$count / 16',
-                            style: _value))),
-                    const SizedBox(width: 7),
-                    Expanded(
-                        child: LinearProgressIndicator(
-                            value: (count ?? 0) / 16,
-                            borderRadius: BorderRadius.circular(5),
-                            minHeight: 5,
-                            color: green,
-                            backgroundColor: line)),
-                  ]))),
-      const SizedBox(width: 6),
-      _action('更换图案包', onChangeSkin)
-    ]);
+    final count = patternCount ?? stats['patterns'] as int?;
+    final label = count == null ? '未读取' : '$count / $patternCapacity';
+    return LayoutBuilder(builder: (context, size) {
+      return Row(children: [
+        Expanded(child: LayoutBuilder(builder: (_, remaining) {
+          final text = _fit(Text(label, style: _value));
+          if (remaining.maxWidth < 85) {
+            return Align(alignment: Alignment.centerLeft, child: text);
+          }
+          return Row(children: [
+            ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: remaining.maxWidth * .60),
+                child: text),
+            const SizedBox(width: 7),
+            Expanded(
+                child: LinearProgressIndicator(
+                    value: (count ?? 0) / patternCapacity,
+                    borderRadius: BorderRadius.circular(5),
+                    minHeight: 5,
+                    color: green,
+                    backgroundColor: line)),
+          ]);
+        })),
+        const SizedBox(width: 6),
+        ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: size.maxWidth * .24),
+            child: _action('预览', onPreview)),
+        const SizedBox(width: 6),
+        ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: size.maxWidth * .44),
+            child: _action('更换图案包', onChangeSkin)),
+      ]);
+    });
   }
 }

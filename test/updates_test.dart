@@ -27,6 +27,75 @@ void main() {
   final nextVersion = currentVersion.nextPatch.toString();
   final next = release(nextVersion, 'TileSnapshot-$nextVersion-x64.zip');
   final old = release('0.1.6', 'tile-snapshot-v0.1.6-win-x64.zip');
+  group('public release page fallback', () {
+    ReleaseResponse reply(int status,
+            {String body = '', String? location, bool limited = false}) =>
+        (status: status, body: body, location: location, rateLimited: limited);
+
+    for (final code in [403, 429]) {
+      test('HTTP $code checks only this project and the listed installers',
+          () async {
+        final requests = <Uri>[];
+        final result = await readReleaseFeed((uri) async {
+          requests.add(uri);
+          if (uri.host == 'api.github.com') {
+            return reply(code, limited: code == 403);
+          }
+          if (uri.toString() == '$releasesUrl/latest') {
+            return reply(302, location: '$releasesUrl/tag/v$nextVersion');
+          }
+          expect(uri.toString(), '$releasesUrl/expanded_assets/v$nextVersion');
+          final path = '/$repository/releases/download/v$nextVersion';
+          return reply(200, body: '''
+<a href="$path/YangLeGeZhuShou-$nextVersion-x64.zip"></a>
+<a href="$path/YangLeGeZhuShou-$nextVersion-android-arm64-v8a.apk"></a>
+<a href="https://example.invalid$path/app-x86_64-release.apk"></a>
+<a href="$path/YangLeGeZhuShou-$nextVersion-preview-x64.zip"></a>
+''');
+        });
+        expect(requests.length, 3);
+        expect(
+            selectRelease(result, win, currentVersion)?.tag, 'v$nextVersion');
+        expect(
+            selectRelease(result, arm, currentVersion)?.tag, 'v$nextVersion');
+        expect(
+            selectRelease(result, PackageTarget.x64, currentVersion), isNull);
+      });
+    }
+    test('no extra requests for successful, private or denied feeds', () async {
+      for (final status in [200, 403, 404]) {
+        var count = 0;
+        final result = readReleaseFeed((_) async {
+          count++;
+          return reply(status, body: '[]');
+        });
+        if (status == 200) {
+          expect(await result, isEmpty);
+        } else {
+          await expectLater(result, throwsA(isA<HttpException>()));
+        }
+        expect(count, 1);
+      }
+    });
+    test('reject foreign redirects, preview tags and missing installers',
+        () async {
+      for (final location in [
+        'https://example.invalid/$repository/releases/tag/v$nextVersion',
+        '$releasesUrl/tag/v$nextVersion-beta.2',
+        '$releasesUrl/tag/v$nextVersion',
+      ]) {
+        final result = readReleaseFeed((uri) async {
+          if (uri.host == 'api.github.com') return reply(429);
+          if (uri.toString() == '$releasesUrl/latest') {
+            return reply(302, location: location);
+          }
+          expect(location, '$releasesUrl/tag/v$nextVersion');
+          return reply(200, body: '<a href="/other/project/file.apk"></a>');
+        });
+        await expectLater(result, throwsA(isA<HttpException>()));
+      }
+    });
+  });
   test('release package names match their platform and project', () {
     const suffixes = {
       win: 'x64.zip',

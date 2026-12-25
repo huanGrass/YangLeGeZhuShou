@@ -425,6 +425,74 @@ void main() {
     expect(
         engine.evaluate(view(cards.skip(3).toList(), tray))['outOfSync'], true);
   }, skip: skip);
+  Json colorFrame(int turn, {int shift = 0, bool undo = true}) {
+    final cards = [
+      for (var i = turn; i < 36; i++)
+        {
+          ...card(135 + i % 6 * 90 + shift, 360 + i ~/ 6 * 90, 1 + i ~/ 3),
+          if (i == 34) 'marked': true,
+        },
+    ];
+    final frame = view(cards, List.filled(turn % 3, 1 + turn ~/ 3));
+    frame['items']['undo'] = undo;
+    frame['colorFaces'] = [12];
+    return frame;
+  }
+
+  test('restoring a long color game preserves scores, undo and the next pick',
+      () {
+    final live = create(), resumed = create();
+    for (var i = 0; i <= 24; i++) {
+      final turn = i < 5 ? i : i - 2;
+      final frame = colorFrame(turn, undo: i < 5);
+      if (i == 5) frame['spent'] = ['undo'];
+      final r = live.evaluate(frame);
+      expect(resumed.evaluate(frame), r);
+      expect(r['steps'], turn);
+      expect(r['outOfSync'], isNot(true));
+    }
+    resumed.close();
+    final restored = resumed.evaluate(colorFrame(22, undo: false));
+    expect(restored.remove('restoredItems')['undo'], false);
+    expect(restored, live.evaluate(colorFrame(22, undo: false)));
+    for (final turn in [23, 24, 25]) {
+      final frame = colorFrame(turn, undo: false);
+      expect(resumed.evaluate(frame), live.evaluate(frame));
+    }
+    expect(resumed.read('round-v1.json'), live.read('round-v1.json'));
+  }, skip: skip);
+
+  test('a repeated search never masks inventory or tray changes', () {
+    final engine = PolicyRuntime({
+      ...sources,
+      'original_beam.mjs': sources['supply_beam.mjs']!,
+      'supply_beam.mjs': r'''
+import {beamSearch as search} from './original_beam.mjs';
+export {supplyOdds} from './original_beam.mjs';
+globalThis.searches=0;
+export function beamSearch(...args){globalThis.searches++;return search(...args);}
+''',
+      'entry.mjs': '''${sources['entry.mjs']}
+const evaluate=globalThis.advise;
+globalThis.advise=msg=>{
+    const result=JSON.parse(evaluate(msg));
+    return JSON.stringify({...result,searches:globalThis.searches});
+};
+'''
+    }, null);
+    addTearDown(engine.close);
+    final first = engine.evaluate(colorFrame(0));
+    final same = engine.evaluate(colorFrame(0, shift: 1));
+    expect(first['searches'], greaterThan(0));
+    expect(same['searches'], first['searches']);
+    expect(same['scores'], first['scores']);
+    final changed = engine.evaluate(colorFrame(0, shift: 1, undo: false));
+    expect(changed['searches'], greaterThan(same['searches']));
+    final next = engine.evaluate(colorFrame(1, undo: false));
+    expect(next['searches'], greaterThan(changed['searches']));
+    expect(next['steps'], 1);
+  }, skip: skip);
+
   test('two verified steps, checkpoint and resume with the same face IDs', () {
     final dir = Directory.systemTemp.createTempSync('tile-policy-');
     addTearDown(() => dir.deleteSync(recursive: true));

@@ -112,6 +112,10 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     const complete=opt.complete??0, partial=opt.partial??0;
     const safety=opt.safety??0, fallback=opt.fallback??0;
     const scarce=opt.scarceMask??0;
+    const bonuses=fallback || pairCredit || isolation || variety || supply || odds ||
+        scarce || secure || waiting || grouped;
+    const {leaf,exposure,progress,spare}=opt;
+    const gains=Array.from(depths,d=>d-(opt.cost??1.15));
     let size=1,best=-Infinity,chosen=-1,discount=1;
     const stop=opt.discount??.9;
     for(let step=0;step<horizon;step++) {
@@ -122,7 +126,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
             for(let j=0;j<s.length;j++) {
                 const i=s.list[j], k=f[i], bit=1<<k;
                 if(step===0 && cards[i].id===v.lastUndo) continue;
-                if(opt.leaf?.[i]) {
+                if(leaf && leaf[i]) {
                     // A free leaf opens nothing. Spend it only to settle a
                     // held pair, or a single with two copies already in reach.
                     // Equivalent copies share a branch. A reserve tile can
@@ -148,14 +152,19 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 const rest=i>=96?s.rest|bits[i]:s.rest;
                 const one=(s.one&~bit)|(bit&~(s.one|s.two)), two=(s.two&~bit)|(s.one&bit);
                 let singles=s.singles,pairs=s.pairs,opened=0,opportunity=0,start=0;
-                stock.set(s.stock);
-                if(--stock[k]<2) {
+                const available=s.stock[k]-1;
+                if(available<2) {
                     pairs&=~bit;
-                    if(!stock[k]) singles&=~bit;
+                    if(!available) singles&=~bit;
                 }
-                for(const x of next[i]) {
+                // Most branches open no new face. Delay copying all 18
+                // counters until an unlock or admission to the next beam.
+                const children=next[i];
+                for(let r=0;r<children.length;r++) {
+                    const x=children[r];
                     if((m0[x]&~a)||(m1[x]&~b)||(m2[x]&~c)) continue;
                     if(wide && (overflow[x]&rest)!==overflow[x]) continue;
+                    if(!opened){stock.set(s.stock);stock[k]=available;}
                     const kind=f[x];
                     if(clock) start|=gold[x];
                     added[opened++]=x;
@@ -169,43 +178,46 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                     }
                     if(++stock[kind]>=2) pairs|=1<<kind;
                 }
-                let debt=load-2*pop(two&singles);
-                if(debt<cap-1) debt-=pop(one&pairs);
-                let gain=depths[i]-(opt.cost??1.15)+weight*opened;
+                let debt=load;
+                if(two&singles) debt-=2*pop(two&singles);
+                if(debt<cap-1 && (one&pairs)) debt-=pop(one&pairs);
+                let gain=gains[i]+weight*opened;
                 if(clock) gain+=collect*takeGold-pop(s.t1&~timer)*missGold;
                 if(links) for(const m of links[i]) {
                     if((m[0]&~a)||(m[1]&~b)||(m[2]&~c)) continue;
                     gain+=opt.reveal*(opt.riskWeighted ? debt/3 : 1);
                 }
                 // Estimate tray pressure throughout the route, including intermediate picks.
-                if(opt.exposure) gain-=opt.exposure*Math.max(0,debt-2)**2;
-                if(opt.progress) gain+=opt.progress*((s.two&bit)?2:-1);
-                if(opt.spare) gain+=opt.spare*(pop(pairs)-openings);
+                if(exposure) gain-=exposure*Math.max(0,debt-2)**2;
+                if(progress) gain+=progress*((s.two&bit)?2:-1);
+                if(spare) gain+=spare*(pop(pairs)-openings);
                 // A held pair needs one free copy. A held single needs two
                 // and there must be room to take the first one safely.
                 if(safety && load>=4 && !(two&singles) && (load>=cap-1 || !(one&pairs)))
                     gain-=safety*(load-3);
                 const reward=s.reward+(gain+opportunity)*discount;
                 let score=reward-penalty*debt*debt-cost*load;
-                if(fallback && debt>=2) {
-                    // Count distinct ways a newly revealed face could help.
-                    // Two identical accessible tiles give just one way out.
-                    const outs=(two&~singles)|(one&singles&~pairs);
-                    score+=fallback*Math.min(3,pop(outs));
+                if(bonuses) {
+                    if(fallback && debt>=2) {
+                        // Count distinct ways a newly revealed face could help.
+                        // Two identical accessible tiles give just one way out.
+                        const outs=(two&~singles)|(one&singles&~pairs);
+                        score+=fallback*Math.min(3,pop(outs));
+                    }
+                    // No matching copy is playable after this hypothetical pick.
+                    if(pairCredit) score+=pairCredit*pop(two&~singles);
+                    if(isolation) score-=isolation*pop(one&~singles);
+                    if(variety) score+=variety*(pop(singles)-initial);
+                    if(supply) score+=supply*(pop(pairs)-openings);
+                    if(odds) {
+                        score+=opt.outs*(sumBits(two&~singles,odds.single)+
+                            sumBits(one&singles&~pairs,odds.single)+sumBits(one&~singles,odds.double));
+                    }
+                    if(scarce) score-=opt.scarceCost*(pop(scarce&one&~pairs)+2*pop(scarce&two&~singles));
+                    if(secure) score+=secure*pop(two&singles);
+                    if(waiting) score+=waiting*pop(one&singles&~pairs);
+                    if(grouped) score+=grouped*pop(one&pairs);
                 }
-                // No matching copy is playable after this hypothetical pick.
-                if(pairCredit) score+=pairCredit*pop(two&~singles);
-                if(isolation) score-=isolation*pop(one&~singles);
-                if(variety) score+=variety*(pop(singles)-initial);
-                if(supply) score+=supply*(pop(pairs)-openings);
-                if(odds) {
-                    score+=opt.outs*(sumBits(two&~singles,odds.single)+
-                        sumBits(one&singles&~pairs,odds.single)+sumBits(one&~singles,odds.double));
-                }
-                if(scarce) score-=opt.scarceCost*(pop(scarce&one&~pairs)+2*pop(scarce&two&~singles));
-                if(secure) score+=secure*pop(two&singles);
-                if(waiting) score+=waiting*pop(one&singles&~pairs);
-                if(grouped) score+=grouped*pop(one&pairs);
                 const first=step?s.first:i;
                 if(payout) {
                     // Stop at the random payout. Only the tray after the
@@ -243,7 +255,9 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                     x.collected=s.collected+collect;
                     x.t1=s.t2&~timer;x.t2=s.t3&~timer;x.t3=s.t4&~timer;x.t4=start;
                 }
-                x.stock.set(stock); x.load=load;x.score=score;x.reward=reward;x.first=first;
+                if(opened)x.stock.set(stock);
+                else {x.stock.set(s.stock);x.stock[k]=available;}
+                x.load=load;x.score=score;x.reward=reward;x.first=first;
                 x.list.set(s.list); x.list[j]=s.list[s.length-1]; x.length=s.length-1;
                 for(let r=0;r<opened;r++) x.list[x.length++]=added[r];
             }

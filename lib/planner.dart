@@ -14,6 +14,8 @@ class Planner {
   Future<SendPort>? _start;
   Map<String, dynamic>? cloudMaps, _sentMaps;
   Uint8List? _bank;
+  int? get patternCount => _bank == null ? null : _bank!.length ~/ patternBytes;
+
   Future<Uint8List?> templates() async {
     await (_start ??= _init());
     return _bank;

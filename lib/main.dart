@@ -11,6 +11,7 @@ import 'engine.dart';
 import 'game_hints.dart';
 import 'home.dart';
 import 'mobile.dart';
+import 'pattern_preview.dart';
 import 'preview.dart';
 import 'project_link.dart';
 import 'round.dart';
@@ -182,6 +183,7 @@ class _ReviewState extends State<ReviewPage> {
   final _stability = FrameStability();
   Timer? _timer;
   Timer? _moveWait;
+  Timer? _gameWait;
   bool get _reviewMove =>
       _monitor && !_mobilePaused && _active && _moveWait?.isActive == false;
   bool _manual = false, _monitor = false, _starting = false, _saving = false;
@@ -236,6 +238,19 @@ class _ReviewState extends State<ReviewPage> {
   void _cancelMoveWait() {
     _moveWait?.cancel();
     _moveWait = null;
+  }
+
+  // Start on the service event, since Flutter may not paint while the game
+  // is in front. The first off-board frame must not restart the countdown.
+  void _setGameWaiting(bool waiting) {
+    if (!waiting) {
+      _gameWait?.cancel();
+      _gameWait = null;
+      return;
+    }
+    _gameWait ??= Timer(const Duration(seconds: 10), () {
+      if (mounted) setState(() {});
+    });
   }
 
   void _accept(Board b, Map<String, dynamic> result) {
@@ -306,8 +321,10 @@ class _ReviewState extends State<ReviewPage> {
       images.setMethodCallHandler((call) async {
         switch (call.method) {
           case 'liveStarted':
+            _setGameWaiting(true);
             setState(() => _startSession());
           case 'liveStopped':
+            _setGameWaiting(false);
             setState(() => _stopSession(call.arguments as String? ?? ''));
           case 'livePaused':
             if (_monitor) {
@@ -315,11 +332,15 @@ class _ReviewState extends State<ReviewPage> {
                 _cancelMoveWait();
                 _version++;
                 _mobilePaused = call.arguments == true;
+                _setGameWaiting(!_mobilePaused);
                 _notice = _mobilePaused ? '系统仍在共享屏幕，继续识别无需重新授权。' : '等待游戏牌面…';
               });
             }
           case 'liveWaiting':
-            if (_monitor && !_manual) setState(_waitForBoard);
+            if (_monitor && !_manual && !_mobilePaused) {
+              _setGameWaiting(true);
+              setState(_waitForBoard);
+            }
           case 'liveWarning':
             if (_monitor && !_mobilePaused && mounted) {
               setState(() => _lastLiveWarning = call.arguments as String);
@@ -328,6 +349,7 @@ class _ReviewState extends State<ReviewPage> {
             if (_sampling != null) await _sampling!.future;
             return await _planner.templates() ?? Uint8List(0);
           case 'liveBoard':
+            _setGameWaiting(false);
             return _liveFrame(call.arguments as Map);
         }
         return null;
@@ -338,6 +360,7 @@ class _ReviewState extends State<ReviewPage> {
   @override
   void dispose() {
     _version++;
+    _gameWait?.cancel();
     _cancelMoveWait();
     _timer?.cancel();
     _nextSync?.cancel();
@@ -640,6 +663,7 @@ class _ReviewState extends State<ReviewPage> {
         running: _monitor,
         starting: _starting,
         notice: _messageText,
+        showWaitingHelp: _gameWait?.isActive == false,
         lastWarning: _lastLiveWarning,
         onResume: _mobilePaused ? _resumeLive : null,
         stats: _status,
@@ -675,6 +699,8 @@ class _ReviewState extends State<ReviewPage> {
             : null,
         onReset: _manual || _intro || _status.isEmpty ? null : _resetRound,
         canFinish: _canFinish,
+        patternCount: _planner.patternCount,
+        onPreview: _manual ? null : _previewPatterns,
         onChangeSkin: _manual ? null : _changeSkin,
         onUpdates: _checkUpdates,
         hasUpdate: _hasUpdate,
@@ -776,6 +802,16 @@ class _ReviewState extends State<ReviewPage> {
               ],
             ));
     if (ok == true && mounted) await _reset();
+  }
+
+  void _previewPatterns() {
+    // Opening the preview can be the first read, before a round has started.
+    final samples = _planner.templates().then((bank) {
+      if (mounted) setState(() {});
+      return bank;
+    }, onError: (_) => null);
+    showDialog<void>(
+        context: context, builder: (_) => PatternPreview(samples: samples));
   }
 
   Future<void> _changeSkin() async {

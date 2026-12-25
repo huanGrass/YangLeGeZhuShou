@@ -12,11 +12,13 @@ class ProjectInfoPage extends StatelessWidget {
   const ProjectInfoPage({
     super.key,
     required this.desktop,
+    required this.onUpdates,
     this.openLink = openProjectLink,
     this.qqGroup = projectQqGroup,
   });
 
   final bool desktop;
+  final VoidCallback onUpdates;
   final Future<void> Function(String) openLink;
   final String qqGroup;
 
@@ -51,6 +53,7 @@ class ProjectInfoPage extends StatelessWidget {
       _identity(tight),
       gap,
       _Menu([
+        _Link(Icons.system_update_alt_rounded, '检查更新', onUpdates),
         _Link(Icons.history_rounded, '版本说明', () => _notes(context)),
         _Link(Icons.language_rounded, '项目主页', () => _visit(context, ''),
             detail: 'GitHub', trailing: Icons.north_east_rounded),
@@ -274,8 +277,69 @@ void _push(BuildContext context, String title, List<Widget> children) {
       context, MaterialPageRoute(builder: (_) => _Page(title, children)));
 }
 
+void showTroubleshooting(BuildContext context,
+    {required bool desktop, bool expandWaiting = false}) {
+  _push(context, '疑难解答', [
+    if (!desktop)
+      _Question(
+        '一直显示「等待游戏画面」？',
+        const [
+          '进入第二关后，看不到小羊就检查悬浮窗权限。',
+          '有小羊却没金框？确认已共享整个屏幕，并检查「屏幕共享保护」是否遮挡游戏。',
+        ],
+        expanded: expandWaiting,
+      ),
+    const _Question('玩到一半识别不了？', [
+      '先等变色动画结束。背景变了就切回「经典主题」。',
+      '换了整套图案才点「更换图案包」，重新学习会清除旧图案和本局断点。',
+    ]),
+  ]);
+}
+
+class _Question extends StatelessWidget {
+  const _Question(this.title, this.paragraphs, {this.expanded = false});
+  final String title;
+  final List<String> paragraphs;
+  final bool expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: line));
+    return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: ExpansionTile(
+          key: PageStorageKey(title),
+          initiallyExpanded: expanded,
+          shape: shape,
+          collapsedShape: shape,
+          backgroundColor: Colors.white,
+          collapsedBackgroundColor: Colors.white,
+          collapsedIconColor: green,
+          title: Text(title,
+              style:
+                  const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Divider(height: 1, color: line),
+            for (final paragraph in paragraphs)
+              Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(paragraph,
+                      style: const TextStyle(fontSize: 14, height: 1.6))),
+          ],
+        ));
+  }
+}
+
 void _notes(BuildContext context) {
   const history = [
+    (
+      '1.0.8',
+      '改进盲堆和变色牌的取牌核对，自动纠正部分位置和层数偏差，减少误报和多余等待。加快评分和长局恢复。首页新增「本地图案」预览和「疑难解答」，「检查更新」移到「更多」。安卓等待游戏画面超过 10 秒时可直接查看排查方法。'
+    ),
     (
       '1.0.7',
       '改进变色牌识别，减少画面缩小后金边变暗、上边缘被邻牌遮住时的漏识。修复取走牌面上的牌时，盲堆轻微抖动可能导致助手误报「还不能确定取走了哪张牌」的问题。'

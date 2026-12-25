@@ -315,9 +315,9 @@ void main() {
     expect(calls, 2);
     expect(find.textContaining('等待游戏窗口'), findsOneWidget);
     expect(find.text('停止提示'), findsOneWidget);
-    expect(find.text('根据画面和地图提供建议，无法保证通关。').hitTestable(), findsOneWidget);
+    expect(find.text('分析牌局，推荐当前最优走法。').hitTestable(), findsOneWidget);
     expect(find.byTooltip('更多'), findsNothing);
-    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.text('疑难解答'), findsOneWidget);
     expect(find.text('保存异常截图'), findsNothing);
     await tester.tap(find.text('停止提示'));
     await tester.pump();

@@ -69,11 +69,21 @@ export class SnapshotCheckpoint {
             h.save=()=>{};
             const game=new this.Session(events[0],h);
             let result;
-            for(const event of events){
+            for(const [i,event] of events.entries()){
                 if(!Array.isArray(event.cards) || event.cards.length>1024 || 'layout' in event)return null;
-                result=game.advise(event);
+                // Rebuild every observation and validate every transition.
+                // A following single pick or triple supersedes the old hint.
+                // Undo and item choices can depend on the previous proposal.
+                const next=events[i+1];
+                const delta=next?.tray?.length-event.tray.length;
+                game.session.replayingPick=(delta===1 || delta===-2) &&
+                    !next.spent?.length && !next.pendingShuffle && !event.batch;
+                // advise can normalize the stack measurements. Keep the raw
+                // evidence in the log for subsequent restores.
+                result=game.advise({...event});
                 if(!result || result.outOfSync || !result.learning)return null;
             }
+            game.intermediate=null;
             if(game.steps!==log.steps)return null;
             const next={...input,items:{...log.items}};
             if(same(events.at(-1).tray,next.tray)){

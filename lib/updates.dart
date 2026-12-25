@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:pub_semver/pub_semver.dart';
 
 const appName = '羊了个助手';
-const appVersion = '1.0.7';
+const appVersion = '1.0.8';
 final currentVersion = Version.parse(appVersion);
 const repository = 'huanGrass/YangLeGeZhuShou';
 const projectUrl = 'https://github.com/$repository';
@@ -88,16 +88,64 @@ AppRelease? selectRelease(
   return best;
 }
 
+typedef ReleaseResponse = ({
+  int status,
+  String body,
+  String? location,
+  bool rateLimited,
+});
+
+// The public release page stays available when GitHub's API quota is
+// exhausted. Never follow a redirect or trust a download URL from HTML.
+Future<Object?> readReleaseFeed(
+    Future<ReleaseResponse> Function(Uri) get) async {
+  final api = await get(_feed);
+  if (api.status == 200) return jsonDecode(api.body);
+  final failure = HttpException('GitHub ${api.status}');
+  if (api.status != 429 && !(api.status == 403 && api.rateLimited)) {
+    throw failure;
+  }
+  final latest = Uri.parse('$releasesUrl/latest');
+  final page = await get(latest);
+  if (page.status != 302 || page.location == null) throw failure;
+  final location = latest.resolve(page.location!);
+  final tag = location.pathSegments.lastOrNull;
+  if (tag == null ||
+      !RegExp(r'^v\d+\.\d+\.\d+$').hasMatch(tag) ||
+      location.toString() != '$releasesUrl/tag/$tag') throw failure;
+  final assets = await get(Uri.parse('$releasesUrl/expanded_assets/$tag'));
+  if (assets.status != 200) throw failure;
+  final prefix = RegExp.escape('/$repository/releases/download/$tag/');
+  final links = RegExp('\\bhref="${prefix}([A-Za-z0-9._-]+)"');
+  final files = <String>{};
+  for (final match in links.allMatches(assets.body)) {
+    final name = match.group(1)!;
+    if (PackageTarget.values
+        .any((t) => AppRelease.parse(tag, name, t) != null)) {
+      files.add(name);
+    }
+  }
+  if (files.isEmpty) throw failure;
+  return [
+    {
+      'tag_name': tag,
+      'draft': false,
+      'prerelease': false,
+      'assets': [
+        for (final file in files) {'name': file, 'state': 'uploaded'}
+      ],
+    }
+  ];
+}
+
 Future<Object?> fetchReleases() async {
   final client = HttpClient()..userAgent = 'YangLeGeZhuShou-UpdateChecker';
-  Future<Object?> read() async {
-    final request = await client.getUrl(_feed);
+  Future<ReleaseResponse> read(Uri uri) async {
+    final request = await client.getUrl(uri);
     request.followRedirects = false;
-    request.headers
-        .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+    request.headers.set(HttpHeaders.acceptHeader,
+        uri == _feed ? 'application/vnd.github+json' : 'text/html');
     final response = await request.close();
-    if (response.statusCode != 200)
-      throw HttpException('GitHub ${response.statusCode}');
     final bytes = <int>[];
     await for (final chunk in response) {
       if (bytes.length + chunk.length > 4 * 1024 * 1024) {
@@ -105,11 +153,17 @@ Future<Object?> fetchReleases() async {
       }
       bytes.addAll(chunk);
     }
-    return jsonDecode(utf8.decode(bytes));
+    return (
+      status: response.statusCode,
+      body: response.statusCode == 200 ? utf8.decode(bytes) : '',
+      location: response.headers.value(HttpHeaders.locationHeader),
+      rateLimited: response.headers.value('x-ratelimit-remaining') == '0' ||
+          response.headers.value(HttpHeaders.retryAfterHeader) != null,
+    );
   }
 
   try {
-    return await read().timeout(const Duration(seconds: 10));
+    return await readReleaseFeed(read).timeout(const Duration(seconds: 10));
   } finally {
     client.close(force: true);
   }

@@ -67,6 +67,14 @@ class PlaySession extends ManualSession {
                     rewardLayers(v,this.goldMap) : assessLayers(v,this.round,this.world?.history?.book);
                 this.layerCheck=evidence;
                 const observed=evidence?.view??v;
+                if(this.replayingPick && !this.activeGold && !this.remaining){
+                    // Observation has already refreshed the graph, colours
+                    // and inventory. Keep the normal policy's slot mapping
+                    // without searching for a move the player already made.
+                    this.base.memory.sync(observed);
+                    this.check=null;
+                    return null;
+                }
                 const planned=this.activeGold && !this.complete?this.goldMap.preview(observed):observed;
                 const a=ranked.decide(planned,(values,kind)=>{scores=values.slice();mode=kind;});
                 scores.length=v.cards.length;
@@ -357,7 +365,10 @@ class SnapshotHint extends PlayHint {
             this.awaitingMove=false;
             return group;
         }
-        if(this.awaitingMove)return null;
+        return this.awaitingMove ? null : this.lateReveal(input);
+    }
+
+    lateReveal(input){
         const old=this.frame?.view, pick=this.picked, s=this.session;
         if(!old || !pick || input.spent?.length || old.tray.length!==input.tray.length ||
            old.tray.some((f,i)=>f!==input.tray[i]) || Math.abs(input.pitch-s.pitch)>4)return null;

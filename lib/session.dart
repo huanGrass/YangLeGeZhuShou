@@ -6,6 +6,10 @@ import 'policy_runtime.dart';
 
 const items = {'revive': '复活', 'move_out': '移出', 'undo': '撤回', 'shuffle': '洗牌'};
 const modes = {'auto': '自动判断', 'ordinary': '普通', 'gold': '闪电', 'color': '变色'};
+// Each learned face is a row-major RGB sample from the native recognizer.
+const patternSide = 16;
+const patternBytes = patternSide * patternSide * 3;
+const patternCapacity = 16;
 
 class Play {
   Play(this.engine) {
@@ -14,7 +18,7 @@ class Play {
         final file = jsonDecode(engine.read(_templateFile));
         final saved = base64Decode(file['pixels']);
         if (file['version'] == 1 &&
-            saved.length <= 16 * _bytes &&
+            saved.length <= patternCapacity * _bytes &&
             saved.length % _bytes == 0) bank = _usableSamples(saved);
       }
     } catch (_) {
@@ -22,7 +26,7 @@ class Play {
     }
   }
   static const _templateFile = 'patterns-v1.json';
-  static const _bytes = 16 * 16 * 3;
+  static const _bytes = patternBytes;
 
   // An old, vertically displaced crop could be appended as a new face and
   // then match the original in the opposite direction, blocking every scan.
@@ -142,7 +146,7 @@ class Play {
       if (next <= old) {
         ids[ordinary[i]] = next;
       } else {
-        if (++count > 16) throw 'patterns';
+        if (++count > patternCapacity) throw 'patterns';
         ids[ordinary[i]] = count;
         added.add(Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes));
       }

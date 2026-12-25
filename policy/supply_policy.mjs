@@ -52,6 +52,24 @@ export function hiddenEdges(v,mem,bySlot,paths) {
     return links;
 }
 
+// A new capture may differ by a pixel yet produce the very same search.
+// Cache only the pure beam, after observation, geometry and weights have
+// been recomputed. The tray checks and item decisions still run each time.
+const lastBeam=new WeakMap();
+function scoreBeam(mem,v,paths,depth,opt,links,odds,values) {
+    if(!values || opt.report || opt.clock)
+        return beamSearch(v,paths,depth,values ? {...opt,firstScores:values} : opt,links,odds);
+    const key=JSON.stringify([v,paths,depth,opt,links,odds]);
+    const prior=lastBeam.get(mem);
+    if(prior?.key===key){
+        for(let i=0;i<values.length;i++)values[i]=prior.scores[i];
+        return prior.chosen;
+    }
+    const chosen=beamSearch(v,paths,depth,{...opt,firstScores:values},links,odds);
+    lastBeam.set(mem,{key,chosen,scores:values.slice()});
+    return chosen;
+}
+
 // Compare whole ways of paying for a triple. Never assume a new face is available.
 function choose(v,mem,opt,stock,reportScores) {
     const {cards,tray,items}=v, load=tray.length, room=7-load;
@@ -165,7 +183,7 @@ function choose(v,mem,opt,stock,reportScores) {
         }
         const links=opt.reveal && cards.length<=96 ? hiddenEdges(v,mem,bySlot,paths) : null;
         const odds=opt.outs? supplyOdds(v,stock,opt.draws) : null;
-        const chosen=beamSearch(v,paths,depth,values ? {...opt,firstScores:values} : opt,links,odds);
+        const chosen=scoreBeam(mem,v,paths,depth,opt,links,odds,values);
         reportScores?.(values,'beam');
         if(chosen>=0 && prevent) deferred=cards[chosen].id;
         else if(chosen>=0) {

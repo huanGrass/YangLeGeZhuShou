@@ -107,6 +107,69 @@ void main() {
     }
 
     for (final color in [false, true]) {
+      for (final position in [true, false]) {
+        test(
+            'correct the first stack reading before step three '
+            '(color=$color, position=$position)', () {
+          final initial = position ? stack(4) : stack(0, depth: 5);
+          for (var i = 0; i <= 2; i++) {
+            final r = engine.evaluate(boardPick(i, initial, color: color));
+            expect(r['steps'], i);
+          }
+          final saved = engine.read('round-v1.json');
+          // The grabber can suppress identical screenshots after this one.
+          final still = boardPick(2, stack(0), color: color);
+          final quiet = engine.evaluate(still);
+          expect(quiet['steps'], 2);
+          expect(quiet['outOfSync'], isNot(true));
+          expect(engine.read('round-v1.json'), saved);
+          final next =
+              boardPick(2, stack(position ? 11 : 8, depth: 5), color: color);
+          next['tray'] = [2, 3, 1];
+          for (var i = 0; i < 2; i++) {
+            final r = engine.evaluate(next);
+            expect(r['steps'], 3);
+            expect(r['outOfSync'], isNot(true));
+            expect(r['usedItem'], isNull);
+          }
+          final verified = engine.read('round-v1.json');
+          for (var i = 0; i < 2; i++) {
+            engine.close();
+            final r = engine.evaluate(next);
+            expect(r['steps'], 3);
+            expect(r['restoredItems'], isNotNull);
+            expect(engine.read('round-v1.json'), verified);
+          }
+        });
+      }
+      test('idle stack jitter keeps the second step and hint (color=$color)',
+          () {
+        Json still(Json top) => boardPick(2, top, color: color);
+        engine.evaluate(boardPick(0, stack(0), color: color));
+        engine.evaluate(boardPick(1, stack(0), color: color));
+        final good = engine.evaluate(still(stack(0)));
+        final checkpoint = engine.read('round-v1.json');
+        for (final top in [
+          stack(5),
+          stack(5),
+          stack(-5),
+          stack(0, depth: 5),
+          stack(0, depth: 7),
+          stack(0, depth: 4),
+          stack(0)
+        ]) {
+          final r = engine.evaluate(still(top));
+          expect(r['awaitingMove'], isNot(true));
+          expect(r['outOfSync'], isNot(true));
+          expect(r['steps'], 2);
+          expect(r['index'], good['index']);
+          expect(r['usedItem'], isNull);
+          expect(engine.read('round-v1.json'), checkpoint);
+        }
+        final next = engine.evaluate(boardPick(3, stack(5), color: color));
+        expect(next['steps'], 3);
+        expect(next['outOfSync'], isNot(true));
+      });
       for (final shifted in [false, true]) {
         test(
             'third board pick survives unrelated stack noise '
@@ -188,6 +251,173 @@ void main() {
       engine.evaluate(shot([stack(0)], before));
       waiting(shot([stack(8, depth: 5)], before));
       accepted(shot([stack(11, depth: 5)], after));
+    });
+    test('an extra stripe can correct the baseline for a short rim slide', () {
+      Json rim(int x, int count) => {
+            ...tile(690 - x, 980, 1),
+            'blind': true,
+            'rim': {'count': count, 'dx': -1, 'confidence': 0.9}
+          };
+      engine.evaluate(shot([rim(0, 5)], before));
+      for (var i = 0; i < 4; i++) {
+        expect(engine.evaluate(shot([rim(0, 6)], before))['steps'], 0);
+      }
+      waiting(shot([rim(0, 5)], after));
+      waiting(shot([rim(5, 5)], after));
+      accepted(shot([rim(8, 5)], after));
+    });
+    test('position correction respects direction, tray and layer count', () {
+      Json top(int dy, int depth) =>
+          stack(0, dy: -dy, depth: depth, dir: -1, vertical: true);
+      engine.evaluate(shot([top(4, 6)], before));
+      final still = shot([top(0, 6)], before);
+      expect(engine.evaluate(still)['outOfSync'], isNot(true));
+      waiting(shot([top(-8, 5)], after));
+      waiting(shot([top(11, 6)], after));
+      waiting(shot([top(11, 5)], before));
+      accepted(shot([top(11, 5)], after));
+    });
+    test('an offset cannot turn two small opposite jitters into a pick', () {
+      engine.evaluate(shot([stack(0)], before));
+      engine.evaluate(shot([stack(-5)], before));
+      waiting(shot([stack(6, depth: 5)], after));
+      accepted(shot([stack(11, depth: 5)], after));
+    });
+    test('a return to the original site invalidates a stale correction', () {
+      engine.evaluate(shot([stack(4)], before));
+      engine.evaluate(shot([stack(0)], before));
+      engine.evaluate(shot([stack(4)], before));
+      waiting(shot([stack(11, depth: 5)], after));
+      accepted(shot([stack(15, depth: 5)], after));
+    });
+    test('camera motion and item use cannot validate a corrected slide', () {
+      engine.evaluate(shot([stack(4)], before));
+      engine.evaluate(shot([stack(0)], before));
+      final moved = stack(11, depth: 5);
+      waiting(shot([moved], after, drift: 7));
+      waiting({
+        ...shot([moved], after),
+        'spent': ['shuffle']
+      });
+      accepted(shot([moved], after));
+    });
+    test('another stack cannot supply the correction for a missing stripe', () {
+      Json other(int dx) => stack(dx, x: 180);
+      engine.evaluate(shot([stack(0, depth: 5), other(0)], before));
+      engine.evaluate(shot([other(5), stack(0, depth: 5)], before));
+      waiting(shot([stack(8, depth: 5), other(0)], after));
+      accepted(shot([stack(11, depth: 5), other(0)], after));
+    });
+    test('two corrected sources still cannot prove which stack was picked', () {
+      Json other(int dx, int d) => stack(dx, x: 180, depth: d);
+      engine.evaluate(shot([stack(4), other(4, 6)], before));
+      engine.evaluate(shot([other(0, 6), stack(0)], before));
+      waiting(shot([stack(11, depth: 5), other(11, 5)], after));
+      accepted(shot([other(4, 6), stack(11, depth: 5)], after));
+    });
+    test('small successive offsets cannot hide a full slide before the tray',
+        () {
+      engine.evaluate(shot([stack(0)], before));
+      for (final dx in [3, 5, 6]) {
+        final r = engine.evaluate(shot([stack(dx)], before));
+        expect(r['outOfSync'], isNot(true));
+        expect(r['steps'], 0);
+      }
+      waiting(shot([stack(8, depth: 5)], before));
+      waiting(shot([stack(11, depth: 5)], before));
+      accepted(shot([stack(11, depth: 5)], after));
+    });
+    test('idle jitter never hides a missing tile or a second moving stack', () {
+      final other = stack(0, x: 180);
+      engine.evaluate(shot([stack(0), other], before));
+      waiting(shot([stack(5), other], before, reserve: false));
+      final missing = shot([stack(5), other], before);
+      (missing['cards'] as List).removeAt(0);
+      waiting(missing);
+      waiting(shot([stack(5), stack(11, x: 180, depth: 5)], before));
+      waiting(shot([stack(5, depth: 4), other], before));
+      final quiet = engine.evaluate(shot([stack(5), other], before));
+      expect(quiet['outOfSync'], isNot(true));
+      expect(quiet['steps'], 0);
+      waiting(shot([stack(5), other], after));
+    });
+    test('two drifting stacks remain distinct when the card order changes', () {
+      final a = stack(0), b = stack(0, x: 180, vertical: true, dir: -1);
+      engine.evaluate(shot([a, b], [3]));
+      final noisy = stack(0, x: 180, dy: -5, vertical: true, dir: -1);
+      final r = engine.evaluate(shot([noisy, stack(-5)], [3]));
+      expect(r['outOfSync'], isNot(true));
+      expect(r['steps'], 0);
+      final slide =
+          stack(0, x: 180, dy: -11, vertical: true, dir: -1, depth: 5);
+      accepted(shot([stack(5), slide], [3, 1]));
+    });
+    test('a missing reserve slot identifies the pick beside a noisy stack', () {
+      engine.evaluate(shot([stack(0)], before));
+      waiting(shot([stack(5)], after));
+      accepted(shot([stack(5)], after, reserve: false));
+    });
+    test('two identical stacks losing stripes still need a unique source', () {
+      final other = stack(0, x: 180);
+      engine.evaluate(shot([stack(0), other], before));
+      final slide = stack(11, depth: 5);
+      waiting(shot([slide, stack(5, x: 180, depth: 5)], after));
+      accepted(shot([slide, other], after));
+    });
+    test('rim noise keeps the last depth until the slide completes', () {
+      Json rim(int x, int depth) => {
+            ...tile(690 + x, 980, 1),
+            'blind': true,
+            'rim': {'count': depth, 'dx': 1, 'confidence': 0.9}
+          };
+      engine.evaluate(shot([rim(0, 6)], before));
+      final idle = engine.evaluate(shot([rim(0, 5)], before));
+      expect(idle['outOfSync'], isNot(true));
+      expect(idle['steps'], 0);
+      waiting(shot([rim(5, 5)], after));
+      accepted(shot([rim(8, 5)], after));
+    });
+    test('a noisy observation can resume from the last stable checkpoint', () {
+      engine.evaluate(boardPick(0, stack(0)));
+      accepted(boardPick(1, stack(0)));
+      engine.close();
+      final resumed = engine.evaluate(boardPick(1, stack(5)));
+      expect(resumed['restoredItems'], isNotNull);
+      expect(resumed['steps'], 1);
+      expect(resumed['outOfSync'], isNot(true));
+      final next = boardPick(1, stack(11, depth: 5));
+      next['tray'] = [2, 1];
+      expect(engine.evaluate(next)['steps'], 2);
+    });
+    test('a late color tile under the last pick can coexist with stack jitter',
+        () {
+      engine.evaluate(boardPick(0, stack(0), color: true));
+      accepted(boardPick(1, stack(0), color: true));
+      Json reveal(Json side, {int x = 180}) {
+        final b = boardPick(1, side, color: true);
+        (b['cards'] as List).add({...tile(x, 360, 9), 'marked': true});
+        b['colorFaces'] = [5, 9];
+        return b;
+      }
+
+      final prior = engine.read('round-v1.json');
+      for (final bad in [
+        reveal(stack(5), x: 360),
+        reveal(stack(11, depth: 5)),
+      ]) {
+        final r = engine.evaluate(bad);
+        expect(r['outOfSync'], true);
+        expect(r['steps'], 1);
+        expect(engine.read('round-v1.json'), prior);
+      }
+      final good = reveal(stack(5));
+      accepted(good);
+      engine.close();
+      final next = reveal(stack(11, depth: 5));
+      next['tray'] = [2, 1];
+      final r = engine.evaluate(next);
+      expect(r['restoredItems'], isNotNull);
+      expect(r['steps'], 2);
     });
     test('a short measured slide beats the identical reserve and second stack',
         () {
@@ -356,6 +586,38 @@ void main() {
     test('an observed stack depth keeps its movement check', () {
       mappedStart(0, measured: true);
       waiting(mappedShot(0, [1], measured: true));
+    });
+    for (final gap in [1, 2]) {
+      test('corrected depth still requires the mapped layer (gap=$gap)', () {
+        mappedStart(gap, measured: true);
+        final quiet = mappedShot(0, [], measured: true);
+        final cards = quiet['cards'] as List;
+        cards[3]['stack'] = stack(0, depth: 7)['stack'];
+        cards.insert(0, cards.removeAt(3));
+        final idle = engine.evaluate(quiet);
+        expect(idle['outOfSync'], isNot(true));
+        expect(idle['steps'], 0);
+        final next = mappedShot(7, [1], measured: true);
+        if (gap == 2) {
+          waiting(next);
+          return;
+        }
+        accepted(next);
+        engine.close();
+        final restored = engine.evaluate(next);
+        expect(restored['steps'], 1);
+        expect(restored['restoredItems'], isNotNull);
+        expect(restored['cloudMap']?['kind'], 'daily');
+      });
+    }
+    test('cloud slots stay anchored through idle jitter and a real slide', () {
+      mappedStart(1, measured: true);
+      final quiet = engine.evaluate(mappedShot(5, [], measured: true));
+      expect(quiet['outOfSync'], isNot(true));
+      expect(quiet['steps'], 0);
+      expect(quiet['cloudMap']?['kind'], 'daily');
+      waiting(mappedShot(5, [1], measured: true));
+      accepted(mappedShot(10, [1], measured: true));
     });
     test('a cloud map still validates the removed tile beside a noisy stack',
         () {
