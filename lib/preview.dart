@@ -163,38 +163,9 @@ class PositionMarks extends CustomPainter {
   }
 
   void paintLabels(Canvas c, Size size) {
-    final s = size.width / board.width;
-    final choices = board.advice['repeatChoices'] as List? ?? const [];
-    final textFont = Platform.isWindows ? 'Microsoft YaHei UI' : null;
-    for (int j = 0; j < choices.length; j++) {
-      final d = choices[j];
-      final pos = Offset(d['x'] * board.width / 900 * s,
-          (board.trayY + (d['y'] - 1315) * board.width / 900) * s);
-      final rect = Rect.fromCenter(
-          center: pos,
-          width: board.pitch * s * .96,
-          height: board.pitch * s * .96);
-      c.drawRect(
-          rect,
-          Paint()
-            ..color = const Color(0xff823ac8)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 3);
-      final t = TextPainter(
-          text: TextSpan(
-              text: ' ${j + 1} ',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontFamily: textFont,
-                  fontSize: 12,
-                  backgroundColor: const Color(0xff823ac8))),
-          textDirection: TextDirection.ltr)
-        ..layout();
-      t.paint(c, rect.topLeft);
-      t.dispose();
-    }
     if (board.advice['outOfSync'] == true || board.advice['intro'] == true)
       return;
+    final s = size.width / board.width;
     _action(c, s);
     final ranked = board.ranked(limit);
     for (int i = ranked.length - 1; i >= 0; i--) {

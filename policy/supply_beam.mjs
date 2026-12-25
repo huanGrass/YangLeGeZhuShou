@@ -118,9 +118,24 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
         let count=0;
         for(let t=0;t<size;t++) {
             const s=beam[t];
+            let leaves=0,storedLeaves=0;
             for(let j=0;j<s.length;j++) {
                 const i=s.list[j], k=f[i], bit=1<<k;
                 if(step===0 && cards[i].id===v.lastUndo) continue;
+                if(opt.leaf?.[i]) {
+                    // A free leaf opens nothing. Spend it only to settle a
+                    // held pair, or a single with two copies already in reach.
+                    // Equivalent copies share a branch. A reserve tile can
+                    // have a different score even when the symbol matches.
+                    if(opt.reserve && cards[i].reserve) {
+                        if(storedLeaves&bit) continue;
+                        storedLeaves|=bit;
+                    } else {
+                        if(leaves&bit) continue;
+                        leaves|=bit;
+                    }
+                    if(!(bit&s.two) && (!(bit&s.one&s.pairs) || s.load>=cap-1)) continue;
+                }
                 const load=s.load+((s.two&bit)?-2:1);
                 const timer=clock ? gold[i] : 0;
                 const collect=timer && (timer&(s.t1|s.t2|s.t3|s.t4)) ? 1 : 0;

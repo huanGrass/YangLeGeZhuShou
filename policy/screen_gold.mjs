@@ -76,7 +76,9 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
     const urgent=options.timers?.urgent && {...options,clock:options.timers.urgent};
     // After payout, opening a known face no longer starts a timer.
     // Keep move-out in reserve while a revival is still available.
-    const afterReward={...options,cover:0,late:{...options.late,revive:true}};
+    // The paid board has holes. Keep using its observed edges, but spend
+    // the search budget on ordinary clears and on saving the remaining items.
+    const afterReward={...options,cover:0,late:{...options.late,revive:true},...options.afterReward};
     const geometry=options.reward?.geometry;
     let screen=null;
     let expired=0;

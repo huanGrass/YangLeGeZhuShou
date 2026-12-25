@@ -277,6 +277,10 @@ void _push(BuildContext context, String title, List<Widget> children) {
 void _notes(BuildContext context) {
   const history = [
     (
+      '1.0.6',
+      '盲堆连续出现相同图案时，助手会结合牌堆移动和地图自动核对。3 秒后仍无法确认，可点「接着本局」继续评分。改进了普通、变色和闪电关的选牌策略，优化了残局试探提示和灰色、木质底槽的识别。'
+    ),
+    (
       '1.0.5',
       'Windows 和安卓自动同步当天的每日挑战和大世界地图。第二关开局匹配后即可使用完整的牌位和遮挡关系。点「云图已同步」可查看详情。断网时优先使用当天缓存，未匹配时继续使用本地记忆。'
     ),

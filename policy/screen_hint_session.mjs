@@ -21,6 +21,44 @@ function transfer(tray,input) {
     return tray.length===7 ? 'revive' : 'move_out';
 }
 
+// A replacement on a blind stack slides one eighth of a tile. Compare
+// against stationary board tiles so a small shift of the capture cannot
+// look like a pick. The last exposed tile may have lost its striped edge.
+function stackMotion(old,now,pitch) {
+    const motions=new Map(), pairs=[], anchors=[];
+    if(!old.some(c=>c.blind) && !now.some(c=>c.blind))return motions;
+    const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<.35*pitch;
+    for(const c of old){
+        if(c.reserve)continue;
+        const next=now.find(n=>!n.reserve && near(c,n));
+        if(!next){
+            if(c.stack?.remaining>1 || c.rim?.count>1)motions.set(c,'moving');
+            continue;
+        }
+        if(next.face!==c.face)continue;
+        if(c.blind || next.blind) pairs.push([c,next]);
+        else anchors.push([next.x-c.x,next.y-c.y]);
+    }
+    const median=k=>anchors.length<2 ? 0 :
+        anchors.map(d=>d[k]).sort((a,b)=>a-b)[Math.floor(anchors.length/2)];
+    const x=median(0),y=median(1);
+    for(const [c,next] of pairs){
+        const dx=(next.x-c.x-x)/pitch,dy=(next.y-c.y-y)/pitch;
+        const ax=Math.abs(dx),ay=Math.abs(dy);
+        const depth=c.stack?.remaining??c.rim?.count;
+        const left=next.stack?.remaining??next.rim?.count;
+        const shrunk=depth!=null && left===depth-1;
+        const direction=c.stack?.path?.[1]??(c.rim?.dx ? [c.rim.dx,0] : null);
+        const along=direction ? dx*direction[0]+dy*direction[1] : Math.max(ax,ay);
+        const across=direction ? Math.abs(dx*direction[1]-dy*direction[0]) : Math.min(ax,ay);
+        if(Math.max(ax,ay)<.045 && !shrunk)motions.set(c,'still');
+        else if(across<.045 && Math.abs(along-1/8)<.045 &&
+            (along>=.10 || shrunk || depth==null || left==null))motions.set(c,'advanced');
+        else motions.set(c,'moving');
+    }
+    return motions;
+}
+
 export class ManualSession extends OpeningSession {
     resume(previous,pendingShuffle) {
         this.lastPick=previous;
@@ -82,7 +120,7 @@ export class HintSession {
                 Math.max(Math.abs(c.x-top.x),Math.abs(c.y-top.y))<.85*pitch));
     }
 
-    project(input,pick=null,item=null,confirmedRepeat=false) {
+    project(input,pick=null,item=null) {
         const {round,session}=this;
         const pitch=session.pitch;
         const restored=item==='undo' ? session.lastPick.card : null;
@@ -122,7 +160,6 @@ export class HintSession {
         if (!this.matched && pick && !pick.reserve) {
             // With no depth map we need visible evidence of removal. New
             // board tops can only be exposed within the picked tile's span.
-            if (!confirmedRepeat && now.some(c=>at(c,pick) && c.face===pick.face)) return null;
             if (now.some(c=>!c.reserve && !near(c,pick,1) && !old.some(p=>at(p,c)) &&
                 !this.exposedFrame(pick,c,now) &&
                 !(c.marked && this.history?.pendingReveal===session.token(c)-1))) return null;
@@ -130,13 +167,56 @@ export class HintSession {
         return frame;
     }
 
+    // A template can explicitly stack two tiles at the same site, or leave
+    // a gap. Require exact support from the next layer, without overriding
+    // measured motion, a reserve transfer, or another plausible source.
+    mappedStack(input,card,shift) {
+        if(!card.blind || card.reserve || card.stack || card.rim || input.spent?.length)return null;
+        const frame=this.project(input,card);
+        if(!frame)return null;
+        const pitch=this.session.pitch;
+        const next=tops(frame.view).filter(n=>n.blind && !n.reserve && !n.stack && !n.rim &&
+            n.face===card.face && Math.max(Math.abs(n.x-card.x),Math.abs(n.y-card.y))<.30*pitch);
+        if(next.length!==1)return null;
+        const n=next[0], dx=(n.x-card.x)/pitch, dy=(n.y-card.y)/pitch;
+        const still=shift==='still' && Math.max(Math.abs(dx),Math.abs(dy))<.025;
+        const jump=shift==='moving' && Math.abs(Math.max(Math.abs(dx),Math.abs(dy))-.25)<.025 &&
+            Math.min(Math.abs(dx),Math.abs(dy))<.025;
+        if(!still && !jump)return null;
+        if(this.matched){
+            const a=this.round.slots[card.slot], b=this.round.slots[n.slot];
+            if(!a?.[2] || !b?.[2] || !b[3].includes(card.slot) ||
+                Math.abs((b[0]-a[0])/pitch-dx)>.025 || Math.abs((b[1]-a[1])/pitch-dy)>.025)return null;
+        }else{
+            // After the lightning payout a middle tile may be gone. Require a
+            // visible jump along the original stack in its original direction.
+            const r=this.session.remaining;
+            if(!jump || !this.paid || !r?.template)return null;
+            const live=c=>(r.buckets.get(r.locate(c))??[]).filter(j=>r.live[j]);
+            const high=live(card),low=live(n);
+            if(high.length!==1 || low.length!==1 || !r.shape.blockers[low[0]].includes(high[0]))return null;
+            const mid=r.buckets.get(r.locate({x:(card.x+n.x)/2,y:(card.y+n.y)/2}));
+            if(!mid?.some(j=>r.shape.blockers[j].includes(high[0]) && r.shape.blockers[low[0]].includes(j)))return null;
+        }
+        return frame;
+    }
+
     transition(input) {
-        this.repeatChoices=[];
+        this.awaitingMove=false;
         if (!this.frame) return {frame:this.project(input)};
         const previous=this.frame.view;
         const {tray}=previous;
+        const now=tops(input), pitch=this.session.pitch;
+        const motion=stackMotion(tops(previous),now,pitch);
+        const changing=[...motion.keys()].filter(c=>motion.get(c)!=='still');
         if (same(tray,input.tray)) {
             const item=input.spent?.includes('shuffle') ? 'shuffle' : null;
+            // The stack and tray animations can finish in either order.
+            // Never rebase the old stack centre on an intermediate frame.
+            if(!item && changing.length && !(input.returned && !tray.length)){
+                this.awaitingMove=true;
+                return null;
+            }
             return {frame:this.project(input,null,item),item};
         }
         // A shuffle changes symbols on the board but the last unpaired
@@ -167,50 +247,40 @@ export class HintSession {
         const moved=transfer(tray,input);
         if (moved) return {frame:this.project(input,null,moved),item:moved};
         if (tray.length>=7) return null;
-        const matches=[];
+        const matches=[], repeats=[], mapped=[];
+        let unsettled=false;
         for (const [index,value] of previous.cards.entries()) {
             if (value.parents.length) continue;
             const hand=insert(tray,value.face);
             const item=hand.length===tray.length+1 ? transfer(hand,input) : null;
             if (!item && !same(hand,input.tray)) continue;
+            const shift=motion.get(value);
+            if(input.confirmPick==null && (changing.length>1 ||
+               changing.length===1 && changing[0]!==value || shift && shift!=='advanced')){
+                unsettled=true;
+                if(!item && shift && (changing.length===0 || changing.length===1 && changing[0]===value)){
+                    const frame=this.mappedStack(input,value,shift);
+                    if(frame)mapped.push({frame,card:{index,value},item,hand});
+                }
+                continue;
+            }
             const frame=this.project(input,value,item);
-            if (frame) matches.push({frame,card:{index,value},item,hand});
+            if(!frame)continue;
+            const change={frame,card:{index,value},item,hand};
+            // Only old checkpoints contain an explicit choice.
+            if(input.confirmPick===index)return change;
+            const unchanged=!shift && (value.reserve || !this.matched) &&
+                now.some(n=>!!n.reserve===!!value.reserve && n.face===value.face &&
+                    Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.10*pitch);
+            (unchanged ? repeats : matches).push(change);
         }
-        // Two identical tiles in one column leave the same visible face.
-        // Only accept the player's selection if *every* other check passes.
-        const revival=tray.length===6 && input.spent?.length===1 && input.spent[0]==='revive';
-        if(this.allowRepeatPrompt && !this.matched && (!input.spent?.length || revival) &&
-           matches.every(m=>m.card.value.reserve && !m.item)){
-            const repeats=[];
-            for(const [index,value] of previous.cards.entries()){
-                if(value.parents.length || (revival && value.reserve))continue;
-                const hand=insert(tray,value.face);
-                const item=revival ? transfer(hand,input) : null;
-                if(revival ? item!=='revive' : !same(hand,input.tray))continue;
-                const sameTop=tops(input).filter(c=>!!c.reserve===!!value.reserve && c.face===value.face &&
-                    Math.max(Math.abs(c.x-value.x),Math.abs(c.y-value.y))<.10*this.session.pitch);
-                if(sameTop.length!==1)continue;
-                const frame=this.project(input,value,item,true);
-                if(!frame)continue;
-                repeats.push({frame,card:{index,value},item,hand});
-                this.repeatChoices.push({index,x:sameTop[0].x,y:sameTop[0].y});
-            }
-            // A reserve can also uncover an identical face. Never decide
-            // between it and an unchanged board top from the tray alone.
-            if(repeats.length && repeats.length>=matches.length &&
-               (!matches.length || repeats.length>1)){
-                return repeats.find(m=>input.confirmPick===m.card.index)??null;
-            }
-        }
-        // A same-site replacement can also look like a surviving rotating
-        // card plus an identical reserve pick. Require explicit confirmation
-        // for every ambiguity that agrees on the hand and the item used.
-        if(this.allowRepeatPrompt && matches.length>1 &&
-            matches.every(m=>m.item===matches[0].item && m.card.value.face===matches[0].card.value.face)){
-            this.repeatChoices=matches.map(({card:{index,value}})=>({index,x:value.x,y:value.y}));
-            return matches.find(m=>input.confirmPick===m.card.index)??null;
-        }
-        return matches.length===1 ? matches[0] : null;
+        // A visible displacement or disappearance outranks an unchanged
+        // lookalike. Without a unique source, retain the last confirmed frame.
+        if(!matches.length && !repeats.length && mapped.length===1)return mapped[0];
+        if(matches.length===1 && !mapped.length)return matches[0];
+        if(!matches.length && !unsettled && repeats.length===1)return repeats[0];
+        this.awaitingMove=unsettled || repeats.length>0 || matches.length>1;
+        return null;
     }
 
     finish() {
@@ -223,7 +293,10 @@ export class HintSession {
 
     advise(input,won=false) {
         const stamp=JSON.stringify([input.cards,input.tray,input.items,input.undoFace,input.pendingShuffle,input.rules,input.colorFaces]);
-        if (stamp===this.stamp) return {...this.result,usedItem:null,recovered:0};
+        if (stamp===this.stamp) {
+            this.awaitingMove=false;
+            return {...this.result,usedItem:null,recovered:0};
+        }
         const change=this.transition(input);
         if (!change?.frame) return null;
         const {frame,card,item,hand,gap}=change;

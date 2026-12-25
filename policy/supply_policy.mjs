@@ -56,6 +56,13 @@ export function hiddenEdges(v,mem,bySlot,paths) {
 function choose(v,mem,opt,stock,reportScores) {
     const {cards,tray,items}=v, load=tray.length, room=7-load;
     const depth=mem.pressure(v);
+    const weights=opt.rebalance;
+    const rebalance=weights && v.active<=weights.from && v.active>=weights.until &&
+        mem.shape.span.some(n=>n>20 && n<=80);
+    // While colors still rotate, open the most heavily blocked region
+    // first. Leave shallower piles available to match the next redraw.
+    const focus=opt.focus && v.active>=opt.at;
+    const deep=focus ? .75*Math.max(...mem.shape.span) : Infinity;
     let blocked;
     if(opt.critical || opt.spread) {
         blocked=new Uint16Array(mem.live.length);
@@ -107,6 +114,15 @@ function choose(v,mem,opt,stock,reportScores) {
         if(c.blind) depth[i]*=opt.blind??1;
         if(!size) depth[i]-=opt.loose??0;
         if(c.reserve) depth[i]+=opt.reserve??0;
+        // Open medium piles and blind stacks while the shallow sides
+        // can still supply matches. Span measures how many positions
+        // must be taken to reach the deepest descendant in the template.
+        if(rebalance && size){
+            const span=mem.shape.span[mem.slots.get(c.id)];
+            if(c.blind) depth[i]*=weights.blind;
+            else if(span>20) depth[i]*=span<=80 ? weights.middle : weights.deep;
+        }
+        if(focus && mem.shape.span[mem.slots.get(c.id)]>deep)depth[i]*=opt.focus;
     });
     const values=reportScores ? Array(cards.length).fill(null) : null;
     const paths=[];
@@ -139,6 +155,14 @@ function choose(v,mem,opt,stock,reportScores) {
          items.undo && v.undo!==null && !v.lastUndo && (opt.earlyTool&4) && 'undo');
     let deferred=null;
     if(opt.steps) {
+        // A reserve top is a blocker too if another stored tile lies under it.
+        // Only a verified layout can certify the other leaves.
+        if(opt.deferLeaves) {
+            const leaf=cards.map(c=>c.reserve ?
+                !cards.some(d=>d.reserve && d.parents.includes(c.id)) :
+                mem.shape.work[mem.slots.get(c.id)]===0);
+            opt={...opt,leaf};
+        }
         const links=opt.reveal && cards.length<=96 ? hiddenEdges(v,mem,bySlot,paths) : null;
         const odds=opt.outs? supplyOdds(v,stock,opt.draws) : null;
         const chosen=beamSearch(v,paths,depth,values ? {...opt,firstScores:values} : opt,links,odds);

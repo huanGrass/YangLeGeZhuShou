@@ -122,19 +122,24 @@ void main() {
     b.apply({'item': 'move_out', 'index': 1});
     expect(mobileHints(b, 1)['marks'], isEmpty);
     expect(mobileHints(b, 1)['tip'], contains('移出'));
-    b.apply({
-      'outOfSync': true,
-      'index': 1,
-      'repeatChoices': [
-        {'x': 370, 'y': 1215}
-      ]
-    });
-    expect(mobileHints(b, 3)['marks'], [
-      [370, 1490, 90, '1', 'check']
-    ]);
+    b.apply({'outOfSync': true, 'index': 1, 'awaitingMove': true});
+    expect(mobileHints(b, 3), {'settling': true});
     b.apply({'outOfSync': true});
     expect(mobileHints(b, 3)['marks'], isEmpty);
     expect(mobileHints(b, 3)['tip'], contains('核对'));
+  });
+
+  test('wait for potential blind picks including triples and late movement',
+      () {
+    final old = sample();
+    old.observed.add({'face': 1, 'parents': [], 'blind': true});
+    expect(sample().needsStackSettle(old), isFalse);
+    expect((sample()..hand.add(3)).needsStackSettle(old), isFalse);
+    expect((sample()..hand.add(1)).needsStackSettle(old), isTrue);
+    old.hand.add(1);
+    expect((sample()..hand.remove(1)).needsStackSettle(old), isTrue);
+    old.apply({'outOfSync': true, 'awaitingMove': true});
+    expect((sample()..hand.add(1)).needsStackSettle(old), isTrue);
   });
 
   testWidgets('phone opens on stats with one action, no screenshot preview',

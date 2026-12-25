@@ -14,17 +14,14 @@ class FrameIssue {
 
   static FrameIssue? fromAdvice(Board b) {
     final a = b.advice;
-    if (a['intro'] == true) return null;
+    if (a['intro'] == true || a['awaitingMove'] == true) return null;
     if (a['outOfSync'] == true) {
       final count = a['missing'];
       final prior = a['previousTrayCount'];
-      final choices = a['repeatChoices'] as List? ?? const [];
       return FrameIssue(
           '第 ${a["verifiedSteps"] ?? 0} 步后未能确认取牌',
           [
-            if (choices.isNotEmpty)
-              '有多张同图案的牌，无法确定点了哪张。'
-            else if (a['awaitingColor'] == true)
+            if (a['awaitingColor'] == true)
               '变色牌的图案尚未稳定。'
             else if (count is int && count > 0)
               '有 $count 张明牌不在原位。'

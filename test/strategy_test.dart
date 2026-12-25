@@ -784,6 +784,281 @@ void main() {
     expect(play.previous!['cards'].last['parents'], [0, 1]);
   }, skip: skip);
 
+  test('ordinary template compares escapes without seeing the hidden deal', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {prepareShape} from './gold_open_play.mjs';
+import {protect} from './tray_routes.mjs';
+import {forecastExit} from './tray_forecast.mjs';
+globalThis.advise=message=>{
+    const {tray,faces,parents,preferred=null,items={},lastUndo=null,partial=false}=JSON.parse(message);
+    const sequence=parents.map((_,i)=>[i+1,0,1]);
+    const memory={shape:prepareShape({sequence,blockers:parents}),partial,
+        live:new Uint8Array(parents.length).fill(1),slots:new Map(sequence.map(([id],i)=>[id,i]))};
+    const cards=faces.map((face,i)=>({id:i+1,face,ready:true,parents:[]}));
+    const view={cards,tray,items,lastUndo,active:parents.length+tray.length};
+    const result=protect(view,memory,preferred,[]);
+    forecastExit(view,memory,result);
+    return JSON.stringify(result);
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    // All four symbols occur three times. Enumerating the 60 distinct
+    // hidden orders gives 56, 60 and 56 wins for the three possible starts.
+    final four = {
+      'tray': [1, 2, 3, 4],
+      'faces': [4, 2, 1],
+      'parents': [
+        [],
+        [],
+        [],
+        [2],
+        [1],
+        [1],
+        [0],
+        [3]
+      ],
+      'preferred': 1
+    };
+    expect(runtime.evaluate(four)['action'], 2);
+    expect(runtime.evaluate({...four, 'lastUndo': 2})['action'], 1);
+    expect(runtime.evaluate({...four, 'preferred': 2})['changed'], isNull);
+
+    // The first pick opens two tiles. Of the 24 hidden orders, 20 allow
+    // clearing the tray that way, versus 12 or zero for the other picks.
+    final five = {
+      'tray': [1, 1, 2, 3, 4],
+      'faces': [2, 3, 4],
+      'parents': [
+        [],
+        [],
+        [],
+        [0],
+        [0],
+        [1],
+        [1, 2]
+      ]
+    };
+    final attempt = runtime.evaluate(five);
+    expect(attempt['action'], 1);
+    expect(attempt['risk'], contains('试探'));
+    expect(runtime.evaluate({...five, 'lastUndo': 1})['action'], 2);
+    expect(runtime.evaluate({...five, 'partial': true})['action'], isNull);
+    expect(
+        runtime.evaluate({
+          ...five,
+          'items': {'shuffle': 1}
+        })['action'],
+        isNull);
+    expect(
+        runtime.evaluate({
+          ...five,
+          'preferred': 2,
+          'faces': [2, 1, 4]
+        })['action'],
+        2);
+    expect(
+        runtime.evaluate({
+          ...five,
+          'tray': [1, 1, 2, 2, 3, 4],
+          'faces': [3, 4, 4],
+          'parents': [
+            [],
+            [],
+            [],
+            [0],
+            [0],
+            [1]
+          ]
+        })['action'],
+        isNull);
+  }, skip: skip);
+
+  test('a failed template probe stops before filling the seventh slot', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+globalThis.advise=message=>{
+    const {rules,reveal}=JSON.parse(message);
+    const parents=[[],[],[],[],[],[],[],[],[5],[5],[6],[6,7]];
+    const layout=parents.map((p,i)=>[i*80,80,false,p]);
+    const round=new TemplateRound(layout,80);
+    const s=new PlayHint({pitch:80,items:{}},{round}).session;
+    s.rules=rules;
+    const tile=(face,slot)=>({face,slot,x:slot*80,y:80,blind:false,reserve:false,parents:[]});
+    const cards=[1,1,2,3,4,2,3,4].map(tile),tray=[];
+    while(tray.length<5){
+        s.observe({cards,tray});
+        s.commit({index:0,value:cards[0]});
+        tray.push(cards.shift().face);
+    }
+    const scores=[];
+    const index=s.decide({cards,tray},scores);
+    const result={index,scores,risk:s.check.risk};
+    if(index!=null){
+        s.confirm();
+        tray.splice(3,0,cards.splice(index,1)[0].face);
+        cards.push(tile(reveal[0],8),tile(reveal[1],9));
+        result.next=s.decide({cards,tray},[]);
+    }
+    return JSON.stringify(result);
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    Json run(String rules, List<int> reveal) =>
+        runtime.evaluate({'rules': rules, 'reveal': reveal});
+    final miss = run('ordinary', [3, 4]);
+    expect(miss['index'], 0);
+    expect(miss['risk'], contains('试探'));
+    expect((miss['scores'] as List).skip(1), everyElement(isNull));
+    expect(miss['next'], isNull);
+    expect(run('ordinary', [3, 1])['next'], 3);
+    expect(run('color', [3, 1])['index'], isNull);
+  }, skip: skip);
+
+  test('matching reserve and board leaves keep their own scores', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {beamSearch} from './supply_beam.mjs';
+globalThis.advise=msg=>{
+    const {reserve}=JSON.parse(msg);
+    const cards=[false,true,true].map((stored,i)=>({id:i+1,face:1,ready:true,reserve:stored}));
+    const values=Array(3);
+    const index=beamSearch({tray:[1,1],cards},[[0],[1],[2]],
+        [0,reserve,reserve],{width:3,steps:1,cost:0,leaf:[true,true,true],reserve,firstScores:values});
+    return JSON.stringify({index,values});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({'reserve': 0})['index'], 0);
+    final ranked = runtime.evaluate({'reserve': 2.8});
+    expect(ranked['index'], 1);
+    final scores = ranked['values'] as List;
+    expect(scores[1], greaterThan(scores[0]));
+    expect(scores[2], isNull);
+  });
+
+  test('four-slot probes account for shared blockers and preserve clear routes',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {probeAtFour} from './tray_forecast.mjs';
+globalThis.advise=msg=>{
+    const {undo,shuffle,route,shown,six}=JSON.parse(msg);
+    const cards=[5,1,6].map((face,i)=>({id:i+1,ready:true,face}));
+    if(shown)cards.push({id:4,ready:false,face:7,parents:[2,3]});
+    const m={slots:new Map([[1,0],[2,1],[3,2],[4,3]]),live:[1,1,1,1],
+        shape:{blockers:[[],[],[],[1,2]]}};
+    const v={tray:six?[1,2,3,4,5,6]:[1,2,3,4],items:{shuffle},cards,lastUndo:undo};
+    const r={action:1,checked:true};
+    if(route)r.routes=new Map([[1,0]]);
+    probeAtFour(v,m,r);
+    return JSON.stringify({action:r.action,risk:r.risk});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final pick = runtime.evaluate({});
+    expect(pick['action'], 2);
+    expect(pick['risk'], contains('试探'));
+    expect(runtime.evaluate({'undo': 2})['action'], 3);
+    for (final key in ['route', 'shown', 'shuffle', 'six']) {
+      expect(runtime.evaluate({key: true}), {'action': 1});
+    }
+  });
+
+  test('a color probe uses the rotating pool only until the next clear', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {WorldPlan} from './screen_world.mjs';
+globalThis.advise=message=>{
+    const {reveal,shuffle}=JSON.parse(message);
+    const layout=Array.from({length:42},(_,i)=>[80*i,80,false,
+        i<7?[]:i===7?[5]:i<18?[7]:i===18?[6]:[18]]);
+    const round=new TemplateRound(layout,80);
+    const colors=Array.from({length:24},(_,i)=>18+i);
+    const history={round,original:{world:{colors},cloud:{mode:'color'}}};
+    const tile=(face,slot)=>({face,slot,x:slot*80,y:80,blind:false,reserve:false,parents:[]});
+    const cards=[1,1,2,3,4,5,6].map(tile),tray=[];
+    const view={pitch:80,items:{shuffle},cards,tray};
+    const s=new PlayHint(view,history).session;
+    s.rules='color';
+    s.world=new WorldPlan(view,history,round);
+    while(tray.length<5){
+        s.observe(view);
+        s.commit({index:0,value:cards[0]});
+        tray.push(cards.shift().face);
+    }
+    // A single ordinary draw has one matching copy in eleven.
+    // The rotating draw has three in twenty-four.
+    const index=s.decide(view,[]);
+    const result={index,risk:s.check.risk};
+    if(index===1){
+        s.confirm();
+        tray.push(cards.pop().face);
+        cards.push({...tile(reveal,18),marked:true});
+        result.next=s.decide(view,[]);
+    }
+    return JSON.stringify(result);
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    Json run(int face, {bool shuffle = false}) =>
+        runtime.evaluate({'reveal': face, 'shuffle': shuffle});
+    final miss = run(4);
+    expect(miss['index'], 1);
+    expect(miss['risk'], contains('试探'));
+    expect(miss['next'], isNull);
+    expect(run(1)['next'], 1);
+    expect(run(1, shuffle: true)['risk'], isNull);
+  });
+
+  test('post-reward projections rank probes without granting an extra slot',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {GoldMemory} from './screen_gold_memory.mjs';
+globalThis.advise=message=>{
+    const gold=new GoldMemory({slots:[]},80);
+    const v={cards:[1,2].map(id=>({id,ready:true,face:id+4})),items:{},tray:[1,1,2,3,4]};
+    const m={slots:new Map([[1,0],[2,1]]),live:[1,1,1,1,1],
+        shape:{below:[[2],[3,4]],blockers:[[],[],[0],[1],[1]]}};
+    gold.cards=[];
+    const before=gold.lastChance(v,m);
+    gold.after=true;
+    const pick=gold.lastChance(v,m);
+    m.live[3]=m.live[4]=0;
+    return JSON.stringify({before,pick,removed:gold.lastChance(v,m),
+        undo:gold.lastChance({...v,lastUndo:1},m),
+        item:gold.lastChance({...v,items:{revive:1}},m),
+        sixth:gold.lastChance({...v,tray:[...v.tray,6]},m)});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({}), {
+      'before': null,
+      'pick': 2,
+      'removed': 1,
+      'undo': null,
+      'item': null,
+      'sixth': null,
+    });
+  });
+
   test('complete layouts do not select a ruleset by tile count', () {
     final points = [
       for (final c in exposed) [c['x'], c['y'], false]
@@ -1131,6 +1406,29 @@ globalThis.advise=message=>{
       expect(result['detected'], isNull);
       expect(result['steps'], 0);
     }
+  }, skip: skip);
+
+  test('resuming an ambiguous stack keeps steps and spent items', () {
+    final play = Play(create());
+    final cards = [...exposed, card(180, 980, 6, depth: 4)];
+    play.analyze(scan(cards), {
+      'items': {'shuffle': false}
+    });
+    final rest = cards.skip(1).toList();
+    final picked = play.analyze(scan(rest, hand: [2]), {});
+    expect(picked['verifiedSteps'], 1);
+    final stuck = scan(rest, hand: [2, 6]);
+    final pending = play.analyze(stuck, {});
+    expect(pending['awaitingMove'], true);
+    expect(pending['verifiedSteps'], 1);
+    final resumed = play.analyze(stuck, {'resume': true});
+    expect(resumed['outOfSync'], isNot(true));
+    expect(resumed['verifiedSteps'], 1);
+    expect(resumed['inventory']['shuffle'], false);
+    expect(play.analyze(stuck, {})['verifiedSteps'], 1);
+    final next = play.analyze(scan(rest.skip(1).toList(), hand: [2, 6, 1]), {});
+    expect(next['verifiedSteps'], 2);
+    expect(next['inventory']['shuffle'], false);
   }, skip: skip);
 
   test('continuing a segment keeps its rules but a new opening starts fresh',

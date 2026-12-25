@@ -319,7 +319,6 @@ class Play {
       if (options['returned'] == true) 'returned': true,
       if (previous == null && _detected != null) 'resumeMode': _detected,
       'colorFaces': colors.toList()..sort(),
-      if (options['confirm'] != null) 'confirmPick': options['confirm']
     };
     final output = engine.evaluate(input);
     if (output['outOfSync'] != true) {

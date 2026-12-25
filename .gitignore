@@ -29,6 +29,7 @@ dist/
 /BUILD.md
 /screenshots/
 /data/tile_memory/
+/experiments/
 *.iml
 android/.kotlin/
 # Optional personal image for the local build of the support panel.

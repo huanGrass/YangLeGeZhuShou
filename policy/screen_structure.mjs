@@ -188,6 +188,7 @@ export function applyStructure(s,view,obs){
 export class Remaining {
     constructor(s,view,timer){
         const r=s.round,m=s.base.memory;
+        this.template=!!r.slots && s.complete;
         this.history=s.world?.history;
         const grid=r.site;
         const [ox,oy]=r.slots?.[0]??[0,0];
@@ -264,6 +265,14 @@ export class Remaining {
         m.slots=positions;
         m.live=live.slice();
         const local=m.pressure(v),depth=liveLayers(shape,live);
+        // After the random removal, two equally tall piles may still
+        // protect very different numbers of cards. Use the surviving
+        // descendants only as a weight, never as evidence for a route.
+        if(this.template)for(const j of positions.values()){
+            let below=0;
+            for(const k of shape.below[j])below+=live[k];
+            depth[j]+=2*Math.sqrt(below);
+        }
         m.pressure=(current=v)=>current.cards.map((c,i)=>{
             const j=positions.get(c.id);
             return j===undefined?local[i]??0:Math.max(depth[j],Math.min(3,local[i]??0));

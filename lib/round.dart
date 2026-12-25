@@ -162,6 +162,27 @@ class Board {
 
   Tile? get best => _pick == null ? null : tiles[_pick!];
 
+  // Slow down only when the tray change could have come from a stack.
+  // Face IDs are local to each scan, including when a triple disappears.
+  bool needsStackSettle(Board? prior) {
+    if (prior == null || !prior.valid || !valid) return false;
+    if (prior.advice['awaitingMove'] == true) return true;
+    if (hand.length == prior.hand.length) return false;
+    final faces = {
+      for (final c in prior.observed)
+        if (c['blind'] == true &&
+            c['reserve'] != true &&
+            (c['parents'] as List).isEmpty)
+          c['face'] as int,
+    };
+    if (faces.isEmpty) return false;
+    final diff = changesFrom(prior);
+    if (diff == null) return true;
+    return faces.any((face) =>
+        diff.hand.where((f) => f == face).length !=
+        prior.hand.where((f) => f == face).length);
+  }
+
   // Round state stores only the confirmed board. Each scan is classified
   // independently, including frames read after changing a skin.
   ({List<int> hand, List<Tile> gone})? changesFrom(Board prior) {
@@ -223,7 +244,10 @@ class Board {
     for (int i = 0; i < hand.length; i++) {
       if (aligned(hand[i]) != other.hand[i]) return false;
     }
-    final tolerance = (pitch * .055).clamp(1.0, 3.0);
+    // A final pixel of travel can distinguish a settling stack from a pick.
+    // Don't discard that update as a duplicate of the intermediate frame.
+    final tolerance =
+        advice['awaitingMove'] == true ? 0.0 : (pitch * .055).clamp(1.0, 3.0);
     // Use a bijection so two identical faces cannot explain one old tile.
     // Native observations start with the visible cards, in tile order.
     final indices = <int>[];

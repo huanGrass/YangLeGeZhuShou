@@ -114,6 +114,42 @@ Rect tray(const Image& im) {
     });
 }
 
+// Estimate a shared black/white range from the game, excluding system bars
+// and side margins. Trim 0.1% at each end so a few clipped pixels do not
+// mask a lifted black point. A single curve preserves the relative colours.
+using ToneCurve=std::array<uint8_t,256>;
+bool estimateCurve(const Image& im,ToneCurve& curve){
+    std::array<int,256> bins{};
+    constexpr int n=128;
+    for(int j=0;j<n;++j)for(int i=0;i<n;++i){
+        auto c=im.get(im.w*(n+8*i)/(10*n),im.h*(n+14*j)/(16*n));
+        ++bins[c.r];++bins[c.g];++bins[c.b];
+    }
+    constexpr int trim=3*n*n/1000;
+    int low=0,high=255;
+    for(int count=0;count+bins[low]<=trim;++low)count+=bins[low];
+    for(int count=0;count+bins[high]<=trim;--high)count+=bins[high];
+    // Do not stretch a low-contrast menu or amplify rounding noise.
+    if(low>48 || high<207 || high-low<180 || (low<=4 && high>=251))return false;
+    for(int i=0;i<256;++i)
+        curve[i]=uint8_t(std::clamp(((i-low)*255+(high-low)/2)/(high-low),0,255));
+    return true;
+}
+
+// Recheck a nearly uniform wooden slot at higher density. One noisy
+// sample may disagree, but a mark extending to a neighbour is not noise.
+bool isolatedWoodNoise(const Image& im,int x,int y,int s){
+    const auto ref=im.get(x-1,y);
+    int outliers=0;
+    for(int j=-3;j<=3;++j)for(int k=-3;k<=3;++k)
+        for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){
+            const auto c=im.get(x+k*s/11+dx,y+j*s/11+dy);
+            const int diff=max({std::abs(c.r-ref.r),std::abs(c.g-ref.g),std::abs(c.b-ref.b)});
+            if(diff>20 || ((!empty(c,true) || diff>9) && ++outliers>1))return false;
+        }
+    return true;
+}
+
 // The tray lip rounds independently of the icons. On narrow windows even
 // two pixels shift the 16x16 patch by a cell. Measure the cream perimeter,
 // but never follow a floating icon into an adjacent slot.
@@ -477,30 +513,12 @@ bool hasMiniGameLayout(const uint8_t* pixels,int w,int h){
     return boardFeatures(im,tray(im).w>0,true);
 }
 
-Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int bytes){
-    Board b;b.width=sourceWidth;b.height=h;b.playWidth=sourceWidth;
+static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int bytes){
+    const int w=im.w,h=im.h;
     auto fail=[&](const char* code,const char* reason=""){
         b.error=code;b.reason=reason;b.found=int(b.cards.size());b.filled=int(b.hand.size());
         b.cards.clear();b.hand.clear();b.patterns.clear();b.slots.clear();return b;
     };
-    if(!rgba || sourceWidth<300 || h<510 || int64_t(sourceWidth)*h>24000000)return fail("size");
-    Image im{rgba,sourceWidth,h};
-    b.left=rail(im,1);
-    int w=b.playWidth=sourceWidth-b.left-rail(im,-1);
-    if(w<300 || h<1.32*w || h>2.65*w)return fail("size");
-    auto range=levels(im,b.left,w);
-    if(range.blank)return fail("blank");
-    b.limited=range.limited;
-    std::vector<uint8_t> normalized;
-    if(w!=sourceWidth || b.limited){
-        normalized.resize(w*h*4);
-        for(int y=0;y<h;++y)
-            std::copy_n(rgba+4*(y*sourceWidth+b.left),4*w,normalized.data()+4*y*w);
-        if(b.limited)for(size_t i=0;i<normalized.size();i+=4)for(int k=0;k<3;++k)
-            normalized[i+k]=uint8_t(std::clamp(((int(normalized[i+k])-16)*255+109)/219,0,255));
-        im={normalized.data(),w,h};
-    }
-    Rect tr=tray(im);
     if(!tr.w)return fail("tray");
     b.trayWidth=tr.w;
     b.trayY=tr.y;
@@ -525,13 +543,17 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
         // A compressed lip may move the outer row of probes into the rim.
         // Only forgive it with a uniform interior and no bright card corners.
         if((!wood && flat>=78) || (!rim && flat>=70 && inner==49 && spread<=9)){gap=true;continue;}
-        int f=identify(b,im,x,y,s);
         bool bolt=false;
         if(rim<3){
             auto shapes=components(im,tr.y,tr.y+s,true);
             for(auto shape:shapes)if(std::abs(shape.x+shape.w/2-x)<.1*s &&
                 shape.w>.30*s && shape.w<.52*s && shape.h>.50*s && shape.h<.78*s)bolt=true;
         }
+        if(wood && !rim && !bolt && flat>=70 && inner>=48 && isolatedWoodNoise(im,x,y,s)){
+            gap=true;
+            continue;
+        }
+        int f=identify(b,im,x,y,s);
         if(gap||(rim<3&&!bolt)||!f||++counts[f]>2){
             b.failedSlot=i+1;
             return fail("slot",gap?"gap":rim<3&&!bolt?"rim":!f?"icon":"triple");
@@ -686,6 +708,60 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
     b.patterns=std::move(display);
     for(auto group:{&b.slots,&b.cards,&b.hidden,&b.unlinked})for(auto& c:*group)c.x+=b.left;
     return b;
+}
+
+Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int bytes){
+    Board b;b.width=sourceWidth;b.height=h;b.playWidth=sourceWidth;
+    auto fail=[&](const char* code){b.error=code;return b;};
+    if(!rgba || sourceWidth<300 || h<510 || int64_t(sourceWidth)*h>24000000)return fail("size");
+    Image im{rgba,sourceWidth,h};
+    b.left=rail(im,1);
+    int w=b.playWidth=sourceWidth-b.left-rail(im,-1);
+    if(w<300 || h<1.32*w || h>2.65*w)return fail("size");
+    auto range=levels(im,b.left,w);
+    if(range.blank)return fail("blank");
+    b.limited=range.limited;
+    std::vector<uint8_t> normalized;
+    if(w!=sourceWidth || b.limited){
+        normalized.resize(w*h*4);
+        for(int y=0;y<h;++y)
+            std::copy_n(rgba+4*(y*sourceWidth+b.left),4*w,normalized.data()+4*y*w);
+        if(b.limited)for(size_t i=0;i<normalized.size();i+=4)for(int k=0;k<3;++k)
+            normalized[i+k]=uint8_t(std::clamp(((int(normalized[i+k])-16)*255+109)/219,0,255));
+        im={normalized.data(),w,h};
+    }
+    const Rect tr=tray(im);
+    auto original=readBoard(b,im,tr,bank,bytes);
+    if(original.error!="tray" && original.reason!="rim")return original;
+
+    // Retry only a missing tray or an unconfirmed edge. Verify the long
+    // centred strip before copying a full frame, including on non-game apps.
+    ToneCurve curve;
+    if(!estimateCurve(im,curve))return original;
+    auto correctedLip=[&](Color c){
+        int kind=lip({curve[c.r],curve[c.g],curve[c.b]});
+        return kind==1 || kind==3 ? kind : 0;
+    };
+    const Rect retry=findTray(im,correctedLip);
+    if(!retry.w)return original;
+    if(tr.w){
+        const int kind=correctedLip(im.get(w/2,retry.y-1));
+        if(lip(im.get(w/2,tr.y-1))!=kind || std::abs(retry.w-tr.w)>.08*w)return original;
+        // On a washed-out grey tray the floor below a held card can look
+        // like a second lip. Only move up one slot if no card was read.
+        const int dy=tr.y-retry.y;
+        const bool floor=kind==1 && !original.filled && dy>.75*retry.h && dy<1.35*retry.h;
+        if(!floor && std::abs(dy)>.02*w)return original;
+    }
+
+    // Use the same colours for occupied slots, board icons and template
+    // matching. Keep the caller's pixels and the first failure intact.
+    if(normalized.empty())normalized.assign(im.p,im.p+w*h*4);
+    for(size_t i=0;i<normalized.size();i+=4)for(int k=0;k<3;++k)
+        normalized[i+k]=curve[normalized[i+k]];
+    auto corrected=readBoard(b,{normalized.data(),w,h},retry,bank,bytes);
+    if(!corrected.error.empty() || int(corrected.hand.size())<original.filled)return original;
+    return corrected;
 }
 }
 

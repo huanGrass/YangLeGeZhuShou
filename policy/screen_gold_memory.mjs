@@ -131,11 +131,30 @@ export class GoldMemory {
         }
         return cards?{...v,cards}:v;
     }
-    lastChance(v){
+    lastChance(v,remaining=null){
         // One unconfirmed reveal is a last resort. Never assume it clears
         // the tray, and never suggest a seventh tile on that assumption.
         if(v.tray.length!==5 || Object.values(v.items).some(Boolean))return null;
         const pairs=new Set(v.tray.filter(f=>v.tray.indexOf(f)!==v.tray.lastIndexOf(f)));
+        // A payout may have removed a card inside any pile. Prefer a
+        // projected reveal to a repeated coordinate, but never assume the
+        // face or even the survival of the tile it might expose.
+        if(remaining && this.after && this.startedComplete){
+            const {shape,slots,live}=remaining;
+            const shown=new Set(v.cards.filter(c=>!c.reserve && c.face).map(c=>slots.get(c.id)));
+            let best=null,value=0;
+            for(const c of v.cards){
+                if(!c.ready || c.reserve || c.id===v.lastUndo)continue;
+                const i=slots.get(c.id);
+                if(i===undefined)continue;
+                let draws=0;
+                for(const j of shape.below[i])if(live[j] && !shown.has(j) &&
+                    shape.blockers[j].every(k=>k===i || !live[k]))draws++;
+                const score=draws*(pairs.size+Number(v.tray.includes(c.face)));
+                if(score>value){best=c.id;value=score;}
+            }
+            if(best!=null)return best;
+        }
         let best=null,value=0;
         for(const [i,c] of v.cards.entries()){
             if(!c.ready || c.reserve || c.id===v.lastUndo)continue;

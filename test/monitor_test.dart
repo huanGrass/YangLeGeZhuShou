@@ -156,6 +156,90 @@ void main() {
     await t.pump();
   });
 
+  testWidgets('a settling stack waits without warnings or manual selection',
+      (t) async {
+    var moved = false;
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      final f = sample('', noPixels: last != null && !moved);
+      if (moved) {
+        f.board.apply({'verifiedSteps': 43, 'index': 0});
+      } else {
+        f.board.apply(
+            {'outOfSync': true, 'awaitingMove': true, 'verifiedSteps': 42});
+      }
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 5);
+    AssistantHome home() => t.widget<AssistantHome>(find.byType(AssistantHome));
+    expect(home().issue, isNull);
+    expect(home().recovery, isNull);
+    expect(home().notice, contains('等待牌面稳定'));
+    expect(home().stats['verifiedSteps'], 42);
+    moved = true;
+    await tick(t, 2);
+    expect(home().stats['verifiedSteps'], 42);
+    await tick(t);
+    expect(home().stats['verifiedSteps'], 43);
+    expect(home().issue, isNull);
+    await t.pump(const Duration(seconds: 4));
+    expect(find.text('接着本局'), findsNothing);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
+  testWidgets('a static ambiguous pick offers resume after three seconds',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(340, 510);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      final f = sample('', noPixels: last != null);
+      f.board.apply(
+          {'outOfSync': true, 'awaitingMove': true, 'verifiedSteps': 42});
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await t.pump();
+    await tick(t);
+    await t.pump(const Duration(milliseconds: 2900));
+    expect(find.text('接着本局'), findsNothing);
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.text('接着本局').hitTestable(), findsOneWidget);
+    expect(find.text('按新局评分'), findsNothing);
+    expect(find.text('保存异常截图'), findsNothing);
+    expect(
+        t
+            .widget<AssistantHome>(find.byType(AssistantHome))
+            .stats['verifiedSteps'],
+        42);
+    await t.tap(find.text('接着本局'));
+    await t.pump();
+    expect(find.text('接着本局'), findsNothing);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
+  testWidgets('a deferred recovery cannot outlive a stop or a new session',
+      (t) async {
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      final f = sample('', noPixels: last != null);
+      f.board.apply({'outOfSync': true, 'awaitingMove': true});
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 5);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+    await t.tap(find.text('启动提示'));
+    await tick(t, 7);
+    expect(find.text('接着本局'), findsNothing);
+    await tick(t, 6);
+    expect(find.text('接着本局'), findsOneWidget);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+    expect(find.text('接着本局'), findsNothing);
+  });
   testWidgets(
       'loss of focus breaks the streak and motion retires a saved error',
       (t) async {

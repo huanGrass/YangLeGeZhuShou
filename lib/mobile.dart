@@ -40,25 +40,12 @@ List<List<int>> mobileWatchAreas(Board b) {
 Map<String, dynamic> mobileHints(Board b, int limit) {
   if (!b.valid || b.advice.isEmpty || b.advice['intro'] == true) return {};
   final info = b.advice;
+  // Leave the entire stack visible and monitored while it slides.
+  if (info['awaitingMove'] == true) return {'settling': true};
   final marks = <List<Object>>[];
   String tip = '';
   if (info['outOfSync'] == true) {
-    final choices = info['repeatChoices'] as List? ?? const [];
-    for (int i = 0; i < choices.length; i++) {
-      final c = choices[i];
-      marks.add([
-        c['x'] * b.width / 900,
-        b.trayY + (c['y'] - 1315) * b.width / 900,
-        b.pitch,
-        '${i + 1}',
-        'check'
-      ]);
-    }
-    tip = choices.isNotEmpty
-        ? '回助手确认刚才点的紫框编号'
-        : info['awaitingColor'] == true
-            ? '等待变色结束'
-            : '请回助手核对本局进度';
+    tip = info['awaitingColor'] == true ? '等待变色结束' : '请回助手核对本局进度';
   } else {
     final item = info['item'];
     if (item != null) {

@@ -181,6 +181,9 @@ class _ReviewState extends State<ReviewPage> {
   Board? _board;
   final _stability = FrameStability();
   Timer? _timer;
+  Timer? _moveWait;
+  bool get _reviewMove =>
+      _monitor && !_mobilePaused && _active && _moveWait?.isActive == false;
   bool _manual = false, _monitor = false, _starting = false, _saving = false;
   bool _mobilePaused = false;
   String? _lastLiveWarning;
@@ -230,7 +233,24 @@ class _ReviewState extends State<ReviewPage> {
           });
   }
 
+  void _cancelMoveWait() {
+    _moveWait?.cancel();
+    _moveWait = null;
+  }
+
   void _accept(Board b, Map<String, dynamic> result) {
+    // A stationary board may never produce another scan. Give a slide time
+    // to finish, then offer recovery without committing an ambiguous pick.
+    if (result['awaitingMove'] != true ||
+        _board?.client != b.client ||
+        _status['verifiedSteps'] != result['verifiedSteps']) {
+      _cancelMoveWait();
+    }
+    if (result['awaitingMove'] == true) {
+      _moveWait ??= Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() {});
+      });
+    }
     _board = b;
     _accepted = true;
     _status = result;
@@ -292,6 +312,7 @@ class _ReviewState extends State<ReviewPage> {
           case 'livePaused':
             if (_monitor) {
               setState(() {
+                _cancelMoveWait();
                 _version++;
                 _mobilePaused = call.arguments == true;
                 _notice = _mobilePaused ? '系统仍在共享屏幕，继续识别无需重新授权。' : '等待游戏牌面…';
@@ -317,6 +338,7 @@ class _ReviewState extends State<ReviewPage> {
   @override
   void dispose() {
     _version++;
+    _cancelMoveWait();
     _timer?.cancel();
     _nextSync?.cancel();
     _hints.close();
@@ -339,6 +361,7 @@ class _ReviewState extends State<ReviewPage> {
 
   void _stopSession([String reason = '']) {
     _version++;
+    _cancelMoveWait();
     _mobilePaused = false;
     _timer?.cancel();
     _hints.close();
@@ -400,6 +423,13 @@ class _ReviewState extends State<ReviewPage> {
       Map<String, dynamic>? result;
       if (b.valid && b.observed.isNotEmpty) {
         try {
+          // Wait before planning: an accepted pick updates the checkpoint.
+          // The service invalidates this exact scan if the animation resumes.
+          if (b.needsStackSettle(_board)) {
+            final stable =
+                await images.invokeMethod<bool>('stackStable', packet['id']);
+            if (!_current(version) || stable != true) return null;
+          }
           result = await _plan(b);
           if (!_current(version)) return null;
           b.apply(result);
@@ -428,6 +458,7 @@ class _ReviewState extends State<ReviewPage> {
         _issue = null;
       }
       if (result == null) {
+        _cancelMoveWait();
         _accepted = false;
         return {
           'marks': const [],
@@ -467,6 +498,7 @@ class _ReviewState extends State<ReviewPage> {
   // Leaving a board retires the overlay, not the confirmed game or its
   // checkpoint. No screen outside a game is made available for export.
   void _waitForBoard() {
+    _cancelMoveWait();
     _hints.clear();
     _accepted = false;
     _stability.reset();
@@ -477,6 +509,8 @@ class _ReviewState extends State<ReviewPage> {
 
   String get _messageText {
     if (_notice.isNotEmpty || !_monitor) return _notice;
+    if (_reviewMove) return '请核对刚才的取牌。';
+    if (_status['awaitingMove'] == true && _active) return '等待牌面稳定，自动核对取牌。';
     if (_status['outOfSync'] == true && _active) return '等待核对上一步';
     if (_issue != null && !_active) return '等待重新识别';
     if (_intro) return '第一关已跳过，等待第二关。';
@@ -521,7 +555,10 @@ class _ReviewState extends State<ReviewPage> {
         _hints.clear();
         _accepted = false;
         _stability.observe('valid', b, f.pixels);
-        if (!_stability.readyForMove) return _settling();
+        if (!_stability.readyForMove ||
+            (!_stability.readyForStack && b.needsStackSettle(_board))) {
+          return _settling();
+        }
         phase = 'planner';
         // A transient mismatch must not replace the confirmed board or show
         // recovery actions. Reuse its verdict only on the same position.
@@ -533,7 +570,7 @@ class _ReviewState extends State<ReviewPage> {
         }
         final result = candidate.advice;
         final warning = result['issue'];
-        if ((result['outOfSync'] == true ||
+        if ((result['outOfSync'] == true && result['awaitingMove'] != true ||
                 warning is String && warning.isNotEmpty) &&
             !_stability.readyForIssue) {
           _stability.pending = candidate;
@@ -556,6 +593,7 @@ class _ReviewState extends State<ReviewPage> {
     } catch (e) {
       if (!_current(version)) return;
       _hints.clear();
+      _cancelMoveWait();
       _accepted = false;
       final code = e is String ? e : phase;
       if (code == 'waiting') {
@@ -640,23 +678,26 @@ class _ReviewState extends State<ReviewPage> {
         onChangeSkin: _manual ? null : _changeSkin,
         onUpdates: _checkUpdates,
         hasUpdate: _hasUpdate,
-        issue: _issue,
+        issue: _reviewMove
+            ? FrameIssue(
+                '还不能确定取走了哪张牌', '已确认的步数和道具记录已保留。确认牌面稳定后，点「接着本局」从当前牌面继续评分。')
+            : _issue,
         saving: _saving,
         onSave: _save,
-        recovery: _active && _status['outOfSync'] == true ? _recovery() : null,
+        recovery: _active &&
+                _status['outOfSync'] == true &&
+                (_status['awaitingMove'] != true || _reviewMove)
+            ? _recovery()
+            : null,
       );
 
   Widget _recovery() {
     final b = _board!;
-    final choices = b.advice['repeatChoices'] as List? ?? const [];
-    final newBoard =
-        b.hand.isEmpty && !b.observed.any((c) => c['reserve'] == true);
+    final newBoard = !_reviewMove &&
+        b.hand.isEmpty &&
+        !b.observed.any((c) => c['reserve'] == true);
     return Row(children: [
-      if (choices.isNotEmpty) ...[
-        Expanded(
-            child: _command('确认紫框编号', () => _choose(choices), primary: true)),
-        const SizedBox(width: 8)
-      ] else if (newBoard) ...[
+      if (newBoard) ...[
         Expanded(
             child: _command('按新局评分', () => _adjust({'newRound': true}),
                 primary: true)),
@@ -664,7 +705,7 @@ class _ReviewState extends State<ReviewPage> {
       ],
       Expanded(
           child: _command('接着本局', () => _adjust({'resume': true}),
-              primary: !newBoard && choices.isEmpty))
+              primary: !newBoard))
     ]);
   }
 
@@ -673,6 +714,7 @@ class _ReviewState extends State<ReviewPage> {
     if (_sampling != null) await _sampling!.future;
     if (!mounted || _manual) return;
     _hints.clear();
+    _cancelMoveWait();
     _version++;
     _stability.reset();
     setState(() => _manual = true);
@@ -734,28 +776,6 @@ class _ReviewState extends State<ReviewPage> {
               ],
             ));
     if (ok == true && mounted) await _reset();
-  }
-
-  Future<void> _choose(List choices) async {
-    final current = _board;
-    final selected = await showDialog<int>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-                title: const Text('刚才点了哪个紫框？'),
-                content: Wrap(spacing: 8, runSpacing: 6, children: [
-                  for (int i = 0; i < choices.length; i++)
-                    OutlinedButton(
-                        onPressed: () =>
-                            Navigator.pop(ctx, choices[i]['index']),
-                        child: Text('紫框 ${i + 1}'))
-                ]),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('取消'))
-                ]));
-    if (mounted && current == _board && selected != null)
-      await _adjust({'confirm': selected});
   }
 
   Future<void> _changeSkin() async {

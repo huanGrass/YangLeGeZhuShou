@@ -16,6 +16,7 @@ export function previewRevival(view,paths,depths,opt,firstScores=null) {
         const graph=after.concat(extra.map((_,i)=>[cards.length+i]));
         let projected=0;
         beamSearch(v,graph,depths.concat([0,0,0]),{...opt,width:opt.previewWidth??8,
+            leaf:opt.leaf?.concat([true,true,true]),
             steps:opt.previewSteps??9,report:x=>{projected=x;}});
         const score=value+projected;
         if(firstScores && Number.isFinite(score)) {

@@ -6,6 +6,7 @@ import {HintSession,ManualSession} from './screen_hint_session.mjs';
 import {undoSingle} from './supply_undo_single.mjs';
 import {supplyGoldForShape} from './screen_gold.mjs';
 import {protect} from './tray_routes.mjs';
+import {forecastExit,probeAtFour} from './tray_forecast.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap} from './snapshot_sequence.mjs';
@@ -13,8 +14,17 @@ import {RevealBook,plan,checkBatch,commitBatch,checkGap} from './snapshot_sequen
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
 const ordinary={...settings[preset.ordinary],wideBeam:true};
+const mapped={...ordinary,width:36,discount:.96,cost:2,deferLeaves:true};
 const color={...ordinary,early:{width:28}};
+// A reserve top can get buried again by a second transfer. Prefer spending
+// it on a match over taking a loose board tile that can safely wait.
+const specialLate={...ordinary.late,reserve:2.8,loose:1,guard:31};
+const rebalance={from:156,until:57,blind:1.1,middle:1.16,deep:.95};
+// Recheck the sixth pick under every item budget before risking a full tray.
+const mappedColor={...mapped,width:28,guard:31,late:specialLate,rebalance};
+const rotatingColor={...mappedColor,focus:1.55};
 const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,
+    afterReward:{...ordinary,width:28,discount:.96,cost:2,late:specialLate,rebalance},
     reward:preset.reward,chase:settings.gold_route};
 
 import {applyStructure,Remaining} from './screen_structure.mjs';
@@ -61,10 +71,16 @@ class PlaySession extends ManualSession {
                 const a=ranked.decide(planned,(values,kind)=>{scores=values.slice();mode=kind;});
                 scores.length=v.cards.length;
                 const result=protect(planned,this.base.memory,a,scores);
+                if(this.mappedOrdinary || this.mappedColor) {
+                    forecastExit(planned,this.base.memory,result,this.mappedColor ? this.world.colors : null);
+                }
+                if(this.mappedColor || this.remaining?.template)
+                    probeAtFour(planned,this.base.memory,result);
+                if(result.changed && result.risk) scores.fill(null);
                 if(planned!==observed && result.checked && result.hidden && v.tray.length===5)
                     result.risk='此步依赖暗牌，请先核对盲堆色边，取一张后重新截图。';
                 if(this.activeGold && result.checked && result.action===null){
-                    const attempt=this.goldMap.lastChance(observed);
+                    const attempt=this.goldMap.lastChance(observed,this.remaining && this.base.memory);
                     if(attempt!==null){
                         result.action=attempt;
                         result.risk='没有确定三消，试探有风险。只取这张，再截图核对。';
@@ -93,6 +109,13 @@ class PlaySession extends ManualSession {
     }
     get mode(){
         return this.rules==='auto' ? this.detected??'ordinary' : this.rules;
+    }
+    get mappedOrdinary(){
+        return this.mode==='ordinary' && this.complete && !!this.round.slots;
+    }
+    get mappedColor(){
+        return this.mode==='color' && this.complete && !!this.round.slots &&
+            this.world?.colors.known.size===24;
     }
     get mayChangeColor(){
         return this.mode==='color' || (this.rules==='auto' && !this.detected);
@@ -127,8 +150,11 @@ class PlaySession extends ManualSession {
                 const memory=this.base.memory,prior=memory.pressure;
                 memory.pressure=(current=v)=>this.goldMap.adjust(current,prior.call(memory,current));
             }
-            this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,gold,[],null,this.base);
-        } else this.base.options=this.mode==='color' ? color : ordinary;
+            const options=this.goldMap.startedComplete ? gold : {...gold,afterReward:null};
+            this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,options,[],null,this.base);
+        } else if(this.mappedColor){
+            this.base.options=this.world.colors.remaining>1 ? rotatingColor : mappedColor;
+        } else this.base.options=this.mode==='color' ? color : this.mappedOrdinary ? mapped : ordinary;
         return obs;
     }
     decide(view,scores,index) {
@@ -261,7 +287,6 @@ class SnapshotHint extends PlayHint {
 
     constructor(input,history=null){
         super(input,history);
-        this.allowRepeatPrompt=true;
         if(history)history.keepCoveredFrame=true;
         if(history?.file && !this.matched && this.round.site)
             history.book=new RevealBook(history.original?.reveals);
@@ -328,7 +353,11 @@ class SnapshotHint extends PlayHint {
             return change;
         }
         const group=checkGap(this,input);
-        if(group)return group;
+        if(group){
+            this.awaitingMove=false;
+            return group;
+        }
+        if(this.awaitingMove)return null;
         const old=this.frame?.view, pick=this.picked, s=this.session;
         if(!old || !pick || input.spent?.length || old.tray.length!==input.tray.length ||
            old.tray.some((f,i)=>f!==input.tray[i]) || Math.abs(input.pitch-s.pitch)>4)return null;
@@ -388,8 +417,8 @@ class SnapshotHint extends PlayHint {
         return {...this.verified,steps:this.steps,verifiedSteps:this.steps,outOfSync:true,
             index:null,item:null,usedItem:null,scores:input.cards.map(()=>null),scoreMode:null,
             previousCount,missing,awaitingColor,previousTrayCount:old?.tray.length,
-            repeatChoices:this.repeatChoices,
-            risk:this.repeatChoices?.length ? '请选择刚才点过的紫框编号。' :
+            awaitingMove:this.awaitingMove,
+            risk:this.awaitingMove ? '等待牌面稳定，自动核对取牌。' :
                 awaitingColor ? '变色牌还在变化，暂时无法确认上一步。' :
                 '无法根据当前底槽和牌面确认上一步。本局进度已保留。'};
     }

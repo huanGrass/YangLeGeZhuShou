@@ -71,7 +71,10 @@ class LiveService : Service() {
     private var scanning = false
     private var held: Image? = null
     private var heldId = -1
-    private var issueAfter = 0L
+    private var scanStarted = 0L
+    // Finish outstanding channel replies even when finishSession cancels
+    // the service's capture callbacks. Otherwise Dart keeps waiting on a scan.
+    private val validations = Handler(Looper.getMainLooper())
 
     private fun releaseFrame() {
         scanArea = null
@@ -80,20 +83,24 @@ class LiveService : Service() {
         heldId = -1
     }
 
-    // Only requested by Flutter on an error. The very same clean game
-    // image used by scan() remains leased until that board's reply.
-    // A still projection need not send another frame. Wait only on the
-    // error path and invalidate the request on movement, pause or exit.
+    // A static projection need not emit another frame. Motion invalidates
+    // the held scan by incrementing revision and queues the newer image.
+    private fun whenStable(id: Int, quietMs: Long, reply: (Boolean) -> Unit) {
+        validations.postAtTime({
+            // A throttled read may already contain the end of the slide.
+            if (pending && !closed && id == revision && id == heldId) readLatest()
+            reply(!closed && !paused && !inAssistant && id == revision && id == heldId)
+        }, scanStarted + quietMs)
+    }
+
+    fun confirmStack(id: Int, reply: (Boolean) -> Unit) = whenStable(id, 480L, reply)
+
     fun confirmError(id: Int, reply: (ByteArray?) -> Unit) {
-        main.postAtTime({
-            if (closed || paused || inAssistant || id != revision || id != heldId) {
-                reply(null)
-            } else {
-                // A failed pixel copy may still show the text, without a save
-                // button. Only a superseded request returns null.
-                reply(runCatching { errorPixels(id) }.getOrDefault(ByteArray(0)))
-            }
-        }, issueAfter)
+        whenStable(id, 1000L) { stable ->
+            // A failed pixel copy may still show the text, without a save
+            // button. Only a superseded request returns null.
+            reply(if (stable) runCatching { errorPixels(id) }.getOrDefault(ByteArray(0)) else null)
+        }
     }
 
     private fun errorPixels(id: Int): ByteArray? {
@@ -360,7 +367,7 @@ class LiveService : Service() {
                 return
             }
             scanning = true
-            issueAfter = SystemClock.uptimeMillis() + 1000
+            scanStarted = SystemClock.uptimeMillis()
             val version = revision
             val checkDeal = awaitingDeal
             val samples = signature
@@ -533,9 +540,15 @@ class LiveService : Service() {
                 (data["bank"] as? ByteArray)?.let { bank = it }
                 if (version != revision) return
                 awaitingDeal = data["intro"] == true
-                inGame = data["marks"] != null
+                val settling = data["settling"] == true
+                inGame = settling || data["marks"] != null
                 showControls()
                 if (closed) return
+                if (settling) {
+                    // No overlay or exclusions over the old or emerging top.
+                    feedback.waiting("等待牌面稳定", "请回助手核对取牌")
+                    return
+                }
                 if (!inGame) {
                     feedback.ready(if (awaitingDeal) "已跳过第一关，等待第二关" else "等待游戏画面")
                     return

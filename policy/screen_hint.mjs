@@ -27,7 +27,7 @@ function newOpening(input) {
 function replacedOpening(last,input) {
     const prev=last?.frame?.view;
     if(!prev || last.steps!==0 || !isOpening(prev) || !isOpening(input) ||
-       input.spent?.length || last.repeatChoices?.length)return false;
+       input.spent?.length || last.awaitingMove)return false;
     const before=prev.cards.filter(c=>!c.parents.length);
     const after=input.cards.filter(c=>!c.parents.length);
     if(after.length<Math.max(before.length+5,before.length*1.6))return false;
@@ -41,7 +41,7 @@ function replacedOpening(last,input) {
 function restartedAfterExit(last,input) {
     const prev=last?.frame?.view;
     if(!input.returned || !prev || !isOpening(input) || input.spent?.length ||
-       last.repeatChoices?.length || last.history?.pendingReveal) return false;
+       last.awaitingMove || last.history?.pendingReveal) return false;
     const before=prev.cards.filter(c=>!c.parents.length && !c.reserve);
     const after=input.cards.filter(c=>!c.parents.length);
     const sameSite=(c,p)=>Math.max(Math.abs(c.x-p.x),Math.abs(c.y-p.y))<input.pitch*.15;
@@ -63,7 +63,7 @@ function restartedAfterExit(last,input) {
 function completesOpening(last,input) {
     const prev=last?.frame?.view;
     if(!prev || last.steps!==0 || !isOpening(prev) || !isOpening(input) ||
-       input.spent?.length || input.pendingShuffle || last.repeatChoices?.length ||
+       input.spent?.length || input.pendingShuffle || last.awaitingMove ||
        last.history?.pendingReveal || Math.abs(prev.pitch-input.pitch)>4)return false;
     const before=prev.cards.filter(c=>!c.parents.length);
     const after=input.cards.filter(c=>!c.parents.length);
@@ -82,7 +82,7 @@ function recommend(input,Session) {
     // A slow download can finish after the first frame. Only re-evaluate
     // the same untouched opening, never switch maps after a confirmed pick.
     if(input.cloudChanged && game?.steps===0 && isOpening(input) &&
-       matchesOpening(game.history?.anchor,input) && !game.repeatChoices?.length &&
+       matchesOpening(game.history?.anchor,input) && !game.awaitingMove &&
        !game.history.pendingReveal && !input.pendingShuffle && !input.undoFace){
         const history=new ManualHistory(folder,input);
         if(attachCloud(history,input) || game.history.original?.cloud)

@@ -121,26 +121,10 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             val m = marks[i]
             if (m.kind == "tool") continue
             val first = m.kind == "first"
-            val color = when (m.kind) {
-                "first" -> gold
-                "check" -> Color.rgb(198, 122, 255)
-                else -> Color.rgb(68, 252, 255)
-            }
             val d = m.size
-            val r = d * .46f
-            rect.set(m.x - r, m.y - r, m.x + r, m.y + r)
-            if (m.kind == "check") {
-                paint.style = Paint.Style.STROKE
-                paint.color = dark
-                paint.strokeWidth = d * .098f
-                canvas.drawRoundRect(rect, d * .1f, d * .1f, paint)
-                paint.color = color
-                paint.strokeWidth = d * .05f
-                canvas.drawRoundRect(rect, d * .1f, d * .1f, paint)
-            }
             label(canvas, m.x, m.y + d * (if (first) .265f else .32f), m.label,
                 d * (if (first) .25f else .23f), d * (if (first) .73f else .92f),
-                if (m.kind == "score") dark else color, if (m.kind == "score") Color.WHITE else dark)
+                if (first) gold else dark, if (first) dark else Color.WHITE)
         }
         if (focus != null && sweep != null) {
             val phase = ((SystemClock.uptimeMillis() - startTime) % 1920L) / 1920f

@@ -12,6 +12,9 @@ class FrameStability {
 
   bool get readyForIssue => _quiet >= 4;
   bool get readyForMove => _matching >= 2 && (pending == null || readyForIssue);
+  // Three matching board reads span two capture intervals. Ignore motion
+  // on the grass outside the tiles, which may continue indefinitely.
+  bool get readyForStack => _matching >= 3;
 
   void reset() {
     _reference = null;

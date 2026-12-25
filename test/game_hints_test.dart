@@ -129,13 +129,7 @@ void main() {
         draw: (_, __) async => fail('unexpected paint'));
     for (final data in [
       {'intro': true, 'index': 0},
-      {
-        'outOfSync': true,
-        'index': 0,
-        'repeatChoices': [
-          {'x': 40, 'y': 890}
-        ]
-      },
+      {'outOfSync': true, 'index': 0, 'awaitingMove': true},
       {'index': null},
     ]) {
       final b = position()..apply(data);

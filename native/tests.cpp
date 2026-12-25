@@ -3,6 +3,7 @@
 #include <iostream>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 using tiles::Board;
 
@@ -124,6 +125,67 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
     }
     return tiles::read(buf.data(),w,h,bank,bytes);
 }
+void trayColors() {
+    constexpr int w=640,h=1160;
+    for(bool wood:{false,true}){
+        std::vector<uint8_t> frame(w*h*4,255);
+        auto rect=[&](int x,int y,int width,int height,int rgb){
+            for(int j=y;j<y+height;++j)for(int i=x;i<x+width;++i){
+                auto p=frame.data()+4*(j*w+i);
+                p[0]=rgb>>16;p[1]=rgb>>8;p[2]=rgb;
+            }
+        };
+        rect(0,0,w,h,wood?0xc5fa89:0x41a78f);
+        rect(240,90,160,34,0x000000);
+        rect(wood?36:30,870,wood?568:580,10,wood?0xc2812d:0x6b6660);
+        rect(30,880,580,90,wood?0x975b1c:0x55514d);
+        auto tile=[&](int x,int y,int size){
+            rect(x-size/2,y-size/2,size,size,0xf6ffcd);
+            rect(x-size/4,y-size/8,size/2,size/4,0x105e62);
+        };
+        for(int x:{130,260,390,520})tile(x,450,56);
+        auto scan=[&](int black,int white){
+            auto pixels=frame;
+            for(size_t i=0;i<pixels.size();i+=4)for(int k=0;k<3;++k)
+                pixels[i+k]=uint8_t(black+(pixels[i+k]*(white-black)+127)/255);
+            return tiles::read(pixels.data(),w,h);
+        };
+        const auto emptyTray=frame;
+        if(wood){
+            rect(86,906,1,1,0xa15b1c);
+            auto noisy=scan(0,255);
+            check(noisy.error.empty() && noisy.hand.empty(),"isolated noise in the first wooden slot");
+            rect(86,906,2,1,0xa15b1c);
+            check(scan(0,255).reason=="rim","keep a nonuniform patch in the wooden slot");
+            frame=emptyTray;
+        }
+        for(int held:{0,1}){
+            if(held)tile(79,920,74);
+            auto clean=scan(0,255);
+            check(clean.error.empty() && clean.hand.size()==size_t(held) &&
+                  clean.cards.size()==4,"clean tray reference");
+            for(auto [black,white]:{std::pair{26,255},std::pair{36,250},std::pair{0,218}}){
+                auto b=scan(black,white);
+                check(b.error.empty() && b.trayY==clean.trayY && b.trayWidth==clean.trayWidth &&
+                      b.hand==clean.hand && b.cards.size()==clean.cards.size() &&
+                      b.patterns.size()==clean.patterns.size(),"adapt to shifted tray colours");
+                for(size_t j=0;j<b.cards.size();++j)
+                    check(b.cards[j].x==clean.cards[j].x && b.cards[j].face==clean.cards[j].face,
+                          "keep tray and board faces aligned");
+            }
+        }
+        auto occupied=frame;
+        rect(146,908,25,25,0x105e62);
+        check(!scan(26,255).error.empty(),"do not hide an obstruction during calibration");
+        frame=occupied;
+        tile(239,920,74);
+        check(!scan(26,255).error.empty(),"do not accept a gap after calibration");
+        frame=emptyTray;
+        rect(0,866,w,14,0xa6c37b);
+        check(scan(26,255).error=="tray","reject unrelated bands after calibration");
+    }
+}
+
 void customPatterns() {
     // A 20:9 phone with a wooden tray. The old tray-relative crop started
     // at row 344, missing the top row and cutting through the second.
@@ -308,6 +370,7 @@ void hiddenSpecials() {
 int main() {
     hiddenSpecials();
     customPatterns();
+    trayColors();
     for(bool held:{false,true}){
         auto wood=customScan(held,false,15);
         check(wood.error.empty() && wood.trayY==880 && wood.hand.size()==size_t(held)
