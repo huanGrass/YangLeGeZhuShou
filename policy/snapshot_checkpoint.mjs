@@ -94,7 +94,12 @@ export class SnapshotCheckpoint {
             if(!game.checkSequence(next)){
                 const change=game.transition(next);
                 if(!change?.gap){
-                    if(!change?.frame || (!log.steps && isOpening(input)))return null;
+                    // The tray can arrive before the stack moves. Restore
+                    // the verified position, not a pick from an old offset.
+                    const pending=normal && game.awaitingMove && game.frame?.passive &&
+                        !next.spent?.length && !same(last.tray,next.tray) &&
+                        JSON.stringify(last.cards)===JSON.stringify(next.cards);
+                    if((!change?.frame && !pending) || (!log.steps && isOpening(input)))return null;
                     if(!normal && !coveredRevival(last,next,log.items,change))return null;
                 }
             }

@@ -116,11 +116,11 @@ class MainActivity : FlutterActivity() {
                         } catch (_: Exception) { result.error("browser", null, null) }
                     }
                 }
-                "stackStable" -> {
+                "boardStable" -> {
                     val id = call.arguments as? Int
                     val live = LiveService.running
                     if (id == null || live == null) result.success(false)
-                    else live.confirmStack(id) { result.success(it) }
+                    else live.confirmBoard(id) { result.success(it) }
                 }
                 "errorPixels" -> {
                     val id = call.arguments as? Int

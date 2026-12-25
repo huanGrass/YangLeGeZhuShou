@@ -19,9 +19,7 @@ class AssistantHome extends StatelessWidget {
     required this.inventory,
     required this.onToggle,
     this.onResume,
-    required this.rule,
     required this.limit,
-    required this.onRule,
     required this.onLimit,
     required this.onItem,
     required this.onReset,
@@ -46,10 +44,9 @@ class AssistantHome extends StatelessWidget {
   final VoidCallback? onCloud;
   final Map<String, bool> inventory;
   final VoidCallback? onToggle, onSave, onResume;
-  final String rule;
   final int limit;
   final bool canFinish;
-  final ValueChanged<String>? onRule, onItem;
+  final ValueChanged<String>? onItem;
   final ValueChanged<int> onLimit;
   final int? patternCount;
   final VoidCallback? onReset, onPreview, onChangeSkin;
@@ -339,13 +336,6 @@ class AssistantHome extends StatelessWidget {
         child: Column(children: [
           _statsHeader(intro),
           Divider(height: compact ? 16 : 20, color: line),
-          _row('当前玩法', _options({...modes, 'auto': '自动'}, rule, onRule),
-              note: intro
-                  ? '跳过第一关'
-                  : rule == 'auto'
-                      ? modes[stats['profile']]
-                      : null),
-          const SizedBox(height: 6),
           _row('牌面评分',
               _options(const {1: '最优', 3: '前三', 110: '全部'}, limit, onLimit)),
           const SizedBox(height: 6),

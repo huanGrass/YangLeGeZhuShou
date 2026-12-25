@@ -5,6 +5,8 @@ fun main() {
     val board = BoardMotion(900, 2000, 1590).apply {
         tile(225, 550, 90)
         tile(450, 1470, 108) // reserve
+        tile(450, 550, 90, marked = true)
+        tile(765, 550, 90, marked = true)
     }
     val grass = 0x88aa44
     val white = 0xffffff
@@ -29,4 +31,14 @@ fun main() {
     check(moves(423, 1446))
     check(moves(756, 1603)) // rightmost slot, even when empty
     check(moves(441, 1792)) // tools
+
+    // A pale icon changing size produces only moderate differences.
+    val pale = 0xb8da74
+    check(!moves(198, 523, pale, side = 6)) // ordinary face keeps the original threshold
+    check(moves(423, 523, pale, side = 6))
+    check(!moves(423, 523, pale, ignored = true, side = 6))
+    check(!moves(423, 523, pale, side = 2))
+    val noise = MotionCheck(true, board)
+    for (col in listOf(50, 85)) for (i in -2..2)
+        check(!noise.changed(50 * 100 + col + i, pale, grass) { false })
 }

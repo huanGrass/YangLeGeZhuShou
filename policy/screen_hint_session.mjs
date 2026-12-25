@@ -25,10 +25,18 @@ function transfer(tray,input) {
     return tray.length===7 ? 'revive' : 'move_out';
 }
 
+// A known stack axis allows some transverse measurement error, but
+// forward travel must dominate. An unknown axis keeps the narrower band.
+function oneStep(dx,dy,dir) {
+    const along=dir ? dx*dir[0]+dy*dir[1] : Math.max(Math.abs(dx),Math.abs(dy));
+    const across=dir ? Math.abs(dx*dir[1]-dy*dir[0]) : Math.min(Math.abs(dx),Math.abs(dy));
+    return Math.abs(along-1/8)<.045 && across<(dir ? .065 : .045) && 2*across<=along;
+}
+
 // A replacement on a blind stack slides one eighth of a tile. Compare
 // against stationary board tiles so a small shift of the capture cannot
 // look like a pick. The last exposed tile may have lost its striped edge.
-function stackMotion(old,now,pitch) {
+function stackMotion(old,now,pitch,contenders=null) {
     const motion=new Map(), drift=new Map(), pairs=[], anchors=[];
     if(!old.some(c=>c.blind) && !now.some(c=>c.blind))return {motion,drift};
     const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<.35*pitch;
@@ -51,23 +59,34 @@ function stackMotion(old,now,pitch) {
         const ax=Math.abs(dx),ay=Math.abs(dy);
         const depth=depthOf(c), left=depthOf(next);
         const lost=depth==null || left==null ? 0 : depth-left;
-        const direction=directionOf(c);
-        const along=direction ? dx*direction[0]+dy*direction[1] : Math.max(ax,ay);
-        const across=direction ? Math.abs(dx*direction[1]-dy*direction[0]) : Math.min(ax,ay);
         const still=Math.max(ax,ay)<.045 && lost!==1;
         const offset=Math.max(Math.abs(next.x-c.x),Math.abs(next.y-c.y))/pitch;
+        // A stack that cannot explain the tray only needs to match its
+        // existing site. Never turn its offset into evidence for a pick.
+        const candidate=contenders?.has(c);
+        const tolerance=!candidate && depth===left ? .10 : .075;
         // Keep even sub-threshold shifts tied to the last verified centre.
         // Several small readings can otherwise swallow a real 1/8 slide.
         // A stripe count alone says nothing about motion at a fixed site.
         const fixed=!ax && !ay && !offset;
-        if(c.blind && next.blind && Math.max(ax,ay,offset)<.075 &&
+        if(c.blind && next.blind && Math.max(ax,ay,offset)<tolerance &&
            (fixed || Math.abs(lost)<=1) && (ax || ay || lost)){
             drift.set(next,c);
             motion.set(c,still?'still':'drift');
         }else if(still)motion.set(c,'still');
-        else if(across<.045 && Math.abs(along-1/8)<.045 &&
-            (along>=.10 || lost===1 || depth==null || left==null))motion.set(c,'advanced');
-        else motion.set(c,'moving');
+        else if(!candidate)motion.set(c,'moving');
+        else {
+            const dir=directionOf(c);
+            // Neither a pan nor a short offset already seen on the last
+            // verified board is a new step. Count stripes only for a
+            // borderline correction below, never as proof of a clear slide.
+            const prior=contenders.get(c);
+            const repeated=prior && Math.max(ax,ay)<.10 &&
+                Math.max(Math.abs(next.x-prior.x),Math.abs(next.y-prior.y))<.045*pitch;
+            const slide=!repeated && oneStep(dx,dy,dir) &&
+                oneStep((next.x-c.x)/pitch,(next.y-c.y)/pitch,dir);
+            motion.set(c,slide?'advanced':'moving');
+        }
     }
     return {motion,drift,pan:[x,y]};
 }
@@ -82,6 +101,7 @@ function correctedSlide(frame,index,now,pitch,pan) {
     const dir=directionOf(old);
     if(!old.blind || !dir || !ref?.blind || ref.face!==old.face ||
        !same(dir,directionOf(ref)??[]) ||
+       Math.max(Math.abs(ref.x-old.x),Math.abs(ref.y-old.y))>=.075*pitch ||
        (ref.x===old.x && ref.y===old.y && depthOf(ref)===depthOf(old)))return false;
     const near=now.filter(n=>!n.reserve &&
         Math.max(Math.abs(n.x-old.x),Math.abs(n.y-old.y))<.35*pitch);
@@ -270,13 +290,12 @@ export class HintSession {
         const previous=this.frame.view;
         const {tray}=previous;
         const old=tops(previous), now=tops(input), pitch=this.session.pitch;
-        const {motion,drift,pan}=stackMotion(old,now,pitch);
-        const changing=[...motion.keys()].filter(c=>motion.get(c)!=='still');
-        const moving=changing.filter(c=>motion.get(c)!=='drift');
-        const quiet=!moving.length && !input.spent?.length;
         if (same(tray,input.tray)) {
             const item=input.spent?.includes('shuffle') ? 'shuffle' : null;
-            if(quiet && drift.size){
+            if(item)return {frame:this.project(input,null,item),item};
+            const {motion,drift}=stackMotion(old,now,pitch);
+            const states=[...motion.values()];
+            if(drift.size && !input.spent?.length && !states.includes('moving')){
                 const frame=this.project(input);
                 // A newly uncovered tile can finish brightening after the
                 // tray settles. Require the same proof as a noise-free scan.
@@ -285,7 +304,7 @@ export class HintSession {
             }
             // The stack and tray animations can finish in either order.
             // Never rebase the old stack centre on an intermediate frame.
-            if(!item && changing.length && !(input.returned && !tray.length)){
+            if(states.some(state=>state!=='still') && !(input.returned && !tray.length)){
                 // Checkpoint replay calls transition directly. An identical
                 // accepted scan can differ from its stabilized stack centres.
                 if(observationKey(input)===this.stamp)return {frame:this.frame};
@@ -321,37 +340,65 @@ export class HintSession {
         const moved=transfer(tray,input);
         if (moved) return {frame:this.project(input,null,moved),item:moved};
         if (tray.length>=7) return null;
-        const matches=[], repeats=[], mapped=[];
-        let unsettled=false;
+        // First constrain by the exact tray order, including triple removal.
+        // A vacated board site or a new top face can identify the source
+        // without treating any same-symbol stack as a possible slide.
+        const choices=[], visible=[];
         for (const [index,value] of previous.cards.entries()) {
             if (value.parents.length) continue;
             const hand=insert(tray,value.face);
             const item=hand.length===tray.length+1 ? transfer(hand,input) : null;
             if (!item && !same(hand,input.tray)) continue;
+            const choice={card:{index,value},hand,item};
+            choices.push(choice);
+            if(item || input.spent?.length || input.confirmPick!=null)continue;
+            const next=now.find(n=>value.reserve ?
+                n.reserve && Math.round(n.x/pitch)===Math.round(value.x/pitch) :
+                !n.reserve && Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.35*pitch);
+            if(next ? next.face===value.face : depthOf(value)>1)continue;
+            const frame=this.project(input,value);
+            if(frame)visible.push({...choice,frame});
+        }
+        if(!choices.length)return null;
+        const direct=visible.length===1 ? visible[0] : null;
+        const raw=this.frame.reading?.cards??this.frame.passive;
+        const contenders=direct ? null : new Map(choices.map(({card})=>
+            [card.value,raw?.[this.frame.index[card.index]]]));
+        const {motion,drift,pan}=stackMotion(old,now,pitch,contenders);
+        const changing=[...motion.keys()].filter(c=>motion.get(c)!=='still');
+        const moving=changing.filter(c=>motion.get(c)!=='drift');
+        if(direct){
+            if(!moving.length)return steadyStacks(direct,input,drift);
+            // A second, genuinely moving stack contradicts a single pick.
+            this.awaitingMove=true;
+            return null;
+        }
+        const matches=[], repeats=[], mapped=[];
+        let unsettled=false;
+        for (const {card:{index,value},item,hand} of choices) {
             const shift=motion.get(value);
-            // Ignore incidental drift only for an independently identified
-            // source. A drifting stack can never be that source.
-            const vacated=quiet && drift.size && !value.blind && !shift && (value.reserve ?
-                now.length===old.length-1 &&
-                !now.some(n=>n.reserve && Math.round(n.x/pitch)===Math.round(value.x/pitch)) :
-                !now.some(n=>!n.reserve && Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.10*pitch));
             const corrected=shift==='moving' && changing.length===1 && !item &&
                 !input.spent?.length && correctedSlide(this.frame,index,now,pitch,pan);
-            const slide=corrected || shift==='advanced' && moving.length===1 && !input.spent?.length &&
-                ![...drift].some(([n,p])=>p.face===value.face && depthOf(n)<depthOf(p));
+            const slide=corrected || shift==='advanced' && moving.length===1 && !item && !input.spent?.length &&
+                ![...drift].some(([n,p])=>p.face===value.face && depthOf(n)<depthOf(p) &&
+                    Math.max(Math.abs(n.x-p.x),Math.abs(n.y-p.y))>=.045*pitch);
             if(input.confirmPick==null && (changing.length>1 ||
-               changing.length===1 && changing[0]!==value || shift && shift!=='advanced')){
+               changing.length===1 && changing[0]!==value || shift && !slide)){
                 unsettled=true;
                 if(!item && shift && (changing.length===0 || changing.length===1 && changing[0]===value)){
                     const frame=this.mappedStack(input,value,shift);
                     if(frame)mapped.push({frame,card:{index,value},item,hand});
                 }
-                if(item || !(vacated || slide))continue;
+                if(item || !slide)continue;
             }
             const frame=this.project(input,value,item);
-            if(!frame)continue;
+            if(!frame){
+                // A plausible slide must still fit the confirmed map.
+                if(slide)unsettled=true;
+                continue;
+            }
             const pick={frame,card:{index,value},item,hand,corrected};
-            const change=!item && (vacated || slide) ? steadyStacks(pick,input,drift) : pick;
+            const change=!item && slide ? steadyStacks(pick,input,drift) : pick;
             // Only old checkpoints contain an explicit choice.
             if(input.confirmPick===index)return change;
             const unchanged=!shift && (value.reserve || !this.matched) &&
@@ -380,7 +427,7 @@ export class HintSession {
         let stamp=observationKey(input);
         if (stamp===this.stamp) {
             this.awaitingMove=false;
-            if(this.frame.reading)this.frame={...this.frame,reading:null};
+            if(this.frame.reading || this.frame.passive)this.frame={...this.frame,reading:null,passive:null};
             return {...this.result,usedItem:null,recovered:0};
         }
         const change=this.transition(input);
@@ -390,14 +437,18 @@ export class HintSession {
             // the most recent verified reading, never accumulate offsets.
             const reading=!change.card && !change.item ? {...input} : null;
             change.frame.reading=reading;
-            // Keep jitter out of the checkpoint and reuse the last hint
-            // only when the full observation (including order) is identical.
-            input.cards=change.stable;
-            stamp=observationKey(input);
+            // A confirmed pick can also include an unrelated stack offset.
+            // Replay the raw pick so that offset cannot count again on restart.
+            if(change.card)change.frame.passive=input.cards;
+            stamp=observationKey({...input,cards:change.stable});
             if(stamp===this.stamp){
+                // A duplicate must not append a second, recentered event
+                // which would erase the original offset during replay.
+                input.cards=this.frame.passive??change.stable;
                 this.frame={...this.frame,reading};
                 return {...this.result,usedItem:null,recovered:0};
             }
+            if(!change.card)input.cards=change.stable;
         }
         // Persist that observation only if a verified move actually used it.
         if(change.corrected)this.intermediate=[this.frame.reading];

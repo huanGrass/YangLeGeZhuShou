@@ -81,7 +81,10 @@ function chooseExit(view, memory, action, scores) {
         const next=cards[pick].id;
         return {action:next, routes, hidden:best, changed:next!==action};
     }
-    // Without a known clear there is still room to explore at four slots.
-    if (typeof action==='string' || tray.length===4) return {action};
+    // A fifth pick can explore, but keeping the beam's original choice
+    // does not mean that a three-pick exit was found.
+    if (typeof action==='string') return {action};
+    if (tray.length===4 && typeof action==='number')
+        return {action,risk:'没有确定三消。先试探一张，等新牌露出后再判断。'};
     return {action:null,risk:'底槽 '+tray.length+'/7，未找到能在满槽前完成的三消'};
 }

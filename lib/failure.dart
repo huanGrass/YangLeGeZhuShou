@@ -58,6 +58,8 @@ class FrameIssue {
       'tray' => FrameIssue('没找到底槽', '${size}请检查游戏下方是否被遮挡或裁切。'),
       'board' =>
         FrameIssue('明牌数量异常', '${size}检测到 ${b?.found ?? 0} 张明牌，暂时无法评分。'),
+      'motion' when b?.valid == true =>
+        FrameIssue('等待变色结束', '变色牌上的图案疑似仍在缩放，暂不录入。'),
       'motion' => FrameIssue('牌面一直未稳定', '牌块边缘有重叠或位置正在变化，暂时无法评分。'),
       'unknown' => FrameIssue('明牌图案无法确认', '已认出 ${b?.found ?? 0} 张明牌，另有图案无法匹配。'),
       'patterns' => FrameIssue('图案与本地图库不匹配', '如果换过图案，可在「本地图案」中重新学习。'),

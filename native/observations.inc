@@ -687,6 +687,12 @@ struct CornerModel {
                     dst[k++]=.60f*ref[(y*16+x)*3+t];
         }
     }
+    // The same background must be used for the initial comparison, the
+    // subpixel refinement and the check against a bright copy on screen.
+    Color pixel(int x,int y,bool normalize)const{
+        const auto c=im.get(x,y);
+        return normalize && shadedFrame(c)?Color{147,153,123}:c;
+    }
     int side(double right,double bottom,int dx)const{
         int count=0;
         for(int k=2;k<=8;++k){
@@ -704,7 +710,7 @@ struct CornerModel {
     }
     // Confirm borderline hits using the original pixels of a bright tile
     // of the same size. Exclude the top lip and retain the inner stroke.
-    double checkFull(int face,int q,double x,double y,bool trim) const {
+    double checkFull(int face,int q,double x,double y,bool trim,bool normalize) const {
         for(const auto& c:b.cards)if(c.face==face && !c.bolt && !c.reserve && !c.marked){
             double score=1e8;
             const int first=q>=2 && trim?4:0;
@@ -717,7 +723,7 @@ struct CornerModel {
                 for(int j=first;j<end && sum<score;++j)for(int i=0;i<11;++i){
                     int u=int(std::floor((q%2?1:-1)*(i+.5)*unit*.079));
                     int v=int(std::floor((q/2?1:-1)*(j+.5)*unit*.079));
-                    auto a=im.get(ax+u,ay+v),b=im.get(c.x+dx+u,c.y+dy+v);
+                    auto a=pixel(ax+u,ay+v,normalize),b=im.get(c.x+dx+u,c.y+dy+v);
                     double r=a.r-.6*b.r,g=a.g-.6*b.g,l=a.b-.6*b.b;
                     sum+=r*r+g*g+l*l;
                 }
@@ -730,7 +736,7 @@ struct CornerModel {
     // Recheck an uncertain corner with the same fractional pixel weights
     // used when learning a full tile. Using the image integral avoids
     // resampling every template or touching pixels behind the occluder.
-    void refine(CornerFit& fit,double right,double bottom,bool trim)const{
+    void refine(CornerFit& fit,double right,double bottom,bool trim,bool normalize)const{
         const int q=fit.q, skip=q>=2 && trim?3:0;
         if(unit>84 || unit<12)return;
         const double step=.86*unit/8;
@@ -744,7 +750,7 @@ struct CornerModel {
             int running[3]{};
             for(int t=0;t<3;t++)integral[j+1][0][t]=0;
             for(int i=0;i<w;i++){
-                auto c=im.get(x0+i,y0+j);
+                auto c=pixel(x0+i,y0+j,normalize);
                 running[0]+=c.r;running[1]+=c.g;running[2]+=c.b;
                 for(int t=0;t<3;t++)integral[j+1][i+1][t]=integral[j][i+1][t]+running[t];
             }
@@ -790,7 +796,7 @@ struct CornerModel {
         }
     }
 
-    CornerFit match(double right,double bottom,bool trim)const{
+    CornerFit match(double right,double bottom,bool trim,bool normalize=false)const{
         CornerFit best;
         const int edges[]={side(right,bottom,0),side(right,bottom,1)};
         const double step=.86*unit/8.;
@@ -825,7 +831,7 @@ struct CornerModel {
                 int sum[]={0,0,0};
                 for(int t=0;t<3;t++)sq[y+1][0][t]=0;
                 for(int x=0;x<S;x++){
-                    auto c=im.get(int(left+(x-2.5)*step*.25),py);
+                    auto c=pixel(int(left+(x-2.5)*step*.25),py,normalize);
                     sum[0]+=c.r;sum[1]+=c.g;sum[2]+=c.b;
                     for(int t=0;t<3;t++)sq[y+1][x+1][t]=sq[y][x+1][t]+sum[t];
                 }
@@ -882,9 +888,9 @@ struct CornerModel {
                 best={id+1,q,rms,best.cost,std::sqrt(power/n),std::sqrt(peak/3.),edges[q%2],raw};
             }
         }
-        if(best.id>0 && best.raw>5.2 && best.raw<18)refine(best,right,bottom,trim);
+        if(best.id>0 && best.raw>5.2 && best.raw<18)refine(best,right,bottom,trim,normalize);
         if(best.id>0 && best.raw<19 && (best.raw>5.0 || best.other-best.cost<4 || best.raw>best.signal*.23)){
-            best.fresh=checkFull(best.id,best.q,right-best.q%2*unit,bottom-best.q/2*unit,trim);
+            best.fresh=checkFull(best.id,best.q,right-best.q%2*unit,bottom-best.q/2*unit,trim,normalize);
         }
         return best;
     }
@@ -1061,7 +1067,16 @@ void readCorners(Board& b,const Image& im,int top,int bottom,std::vector<Pattern
                 auto c=im.get(cx+x*p/25,int(oy+(j-1)*unit+.06*p));
                 green+=c.r<143 && c.g-c.r>16 && c.b<45;
             }
-            auto fit=model.match(ox+i*unit,oy+j*unit,trimLip || brightAbove || green>=7 || dimFootAbove(im,cx,Y(j-1),p));
+            const bool trim=trimLip || brightAbove || green>=7 || dimFootAbove(im,cx,Y(j-1),p);
+            auto fit=model.match(ox+i*unit,oy+j*unit,trim);
+            // An outlined rotating tile can pass the first raw match and
+            // still lose both quarters to the consistency checks below.
+            // Retry before accepting the raw hit or skipping the blue pass.
+            if(blue>=5 && (!fit.strong() || fit.raw>6.5)){
+                const auto panel=model.match(ox+i*unit,oy+j*unit,trim,true);
+                if(panel.strong() && panel.cost+3<fit.cost &&
+                   (!fit.valid() || (panel.id==fit.id && panel.q==fit.q)))fit=panel;
+            }
             const bool faint=stored.count(fit.id) && fit.signal>3. && fit.edge>=5 &&
                 fit.raw<.8 && fit.other-fit.cost>12 && fit.raw<fit.signal*.24;
             if(fit.id>0 && (fit.valid() || faint)){

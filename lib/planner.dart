@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/services.dart';
+import 'patterns.dart' show ColorLearning;
 import 'policy_runtime.dart';
 import 'session.dart';
 import 'round.dart';
@@ -15,6 +16,9 @@ class Planner {
   Map<String, dynamic>? cloudMaps, _sentMaps;
   Uint8List? _bank;
   int? get patternCount => _bank == null ? null : _bank!.length ~/ patternBytes;
+
+  bool needsExtraSettle(Board board, Board? prior) =>
+      board.needsStackSettle(prior) || board.needsColorSettle(_bank);
 
   Future<Uint8List?> templates() async {
     await (_start ??= _init());
@@ -78,8 +82,9 @@ class Planner {
           reply.send({...play.analyze(b, opts), '_bank': play.bank});
         }
       } catch (e) {
-        if (e != 'patterns') play.engine.close();
-        reply.send(e == 'patterns' ? 'patterns' : 'planner');
+        final retry = e == 'patterns' || e == 'motion';
+        if (!retry) play.engine.close();
+        reply.send(retry ? e : 'planner');
       }
     });
   }

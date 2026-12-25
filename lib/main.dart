@@ -176,7 +176,6 @@ class _ReviewState extends State<ReviewPage> {
 
   final _planner =
       Planner(memoryOnly: Platform.environment.containsKey('FLUTTER_TEST'));
-  String _rules = 'auto';
   Map<String, bool> _items = {for (final key in items.keys) key: true};
   Map<String, dynamic> _status = {};
   Board? _board;
@@ -229,7 +228,6 @@ class _ReviewState extends State<ReviewPage> {
     return b.observed.isEmpty
         ? <String, dynamic>{}
         : await _planner.send(b, {
-            'rules': _rules,
             if (_betweenBoards) 'returned': true,
             ...options,
           });
@@ -446,11 +444,11 @@ class _ReviewState extends State<ReviewPage> {
       Map<String, dynamic>? result;
       if (b.valid && b.observed.isNotEmpty) {
         try {
-          // Wait before planning: an accepted pick updates the checkpoint.
+          // Wait before planning can update the checkpoint or gallery.
           // The service invalidates this exact scan if the animation resumes.
-          if (b.needsStackSettle(_board)) {
+          if (_planner.needsExtraSettle(b, _board)) {
             final stable =
-                await images.invokeMethod<bool>('stackStable', packet['id']);
+                await images.invokeMethod<bool>('boardStable', packet['id']);
             if (!_current(version) || stable != true) return null;
           }
           result = await _plan(b);
@@ -459,8 +457,7 @@ class _ReviewState extends State<ReviewPage> {
           problem = FrameIssue.fromAdvice(b);
         } catch (e) {
           result = null;
-          problem =
-              FrameIssue.describe(e == 'patterns' ? 'patterns' : 'planner', b);
+          problem = FrameIssue.describe(e is String ? e : 'planner', b);
         }
       } else {
         problem = FrameIssue.describe(b.error, b);
@@ -579,7 +576,8 @@ class _ReviewState extends State<ReviewPage> {
         _accepted = false;
         _stability.observe('valid', b, f.pixels);
         if (!_stability.readyForMove ||
-            (!_stability.readyForStack && b.needsStackSettle(_board))) {
+            (!_stability.readyForAnimation &&
+                _planner.needsExtraSettle(b, _board))) {
           return _settling();
         }
         phase = 'planner';
@@ -631,7 +629,8 @@ class _ReviewState extends State<ReviewPage> {
         if (phase == 'scan' && (sample != null || code != 'scan')) {
           _stability.observe(code, sample?.board, sample?.pixels);
           if (!_stability.readyForIssue) return _settling();
-        } else if (phase == 'planner' && code == 'patterns') {
+        } else if (phase == 'planner' &&
+            (code == 'patterns' || code == 'motion')) {
           if (!_stability.readyForIssue) return _settling();
         } else {
           _stability.reset();
@@ -679,15 +678,7 @@ class _ReviewState extends State<ReviewPage> {
                 : _syncMaps,
         inventory: _items,
         onToggle: _manual && !_monitor ? null : _toggle,
-        rule: _rules,
         limit: _limit,
-        onRule: _manual
-            ? null
-            : (v) {
-                setState(() => _rules = v);
-                _stability.reset();
-                if (!_intro) _adjust();
-              },
         onLimit: (v) {
           _hints.clear();
           setState(() => _limit = v);

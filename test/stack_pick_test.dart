@@ -153,6 +153,10 @@ void main() {
           stack(5),
           stack(5),
           stack(-5),
+          stack(7),
+          stack(8),
+          stack(-8),
+          stack(0, dy: 8),
           stack(0, depth: 5),
           stack(0, depth: 7),
           stack(0, depth: 4),
@@ -192,7 +196,124 @@ void main() {
           }
         });
       }
+      test('a visible pick wins over an unrelated offset (color=$color)', () {
+        engine.evaluate(boardPick(0, stack(0), color: color));
+        accepted(boardPick(1, stack(8), color: color));
+        final next = boardPick(1, stack(11, depth: 5), color: color);
+        next['tray'] = [2, 1];
+        expect(engine.evaluate(next)['steps'], 2);
+      });
     }
+    test('same-face triple comes from the missing board tile', () {
+      engine.evaluate(shot([stack(0), tile(180, 630, 1)], before));
+      accepted(shot([stack(8)], after));
+    });
+    test('a changed stack face identifies the pick beside a noisy twin', () {
+      final other = stack(0, x: 180);
+      engine.evaluate(shot([stack(0), other], before));
+      final revealed = {...stack(11, depth: 5), 'face': 6};
+      waiting(shot([stack(11, x: 180, depth: 5), revealed], after));
+      accepted(shot([stack(8, x: 180), revealed], after));
+    });
+    test('a forward step does not require a change in the stripe count', () {
+      engine.evaluate(shot([stack(0)], [3]));
+      for (final dx in [7, -8]) {
+        waiting(shot([stack(dx)], [3, 1]));
+      }
+      accepted(shot([stack(8)], [3, 1]));
+    });
+    for (final depth in [4, 5, 6, 7]) {
+      test('a unique diagonal measurement still clears a triple (depth=$depth)',
+          () {
+        engine.evaluate(shot([stack(0)], before));
+        accepted(shot([stack(11, dy: 5, depth: depth)], after));
+      });
+    }
+    test('a vertical step survives a sideways measurement error', () {
+      engine.evaluate(shot([stack(0, vertical: true, dir: -1)], before));
+      accepted(shot([stack(-5, dy: -11, vertical: true, dir: -1)], after));
+    });
+    test('an apparent diagonal or a wrong direction cannot be rescued by depth',
+        () {
+      engine.evaluate(shot([stack(0)], before));
+      for (final top in [
+        stack(8, dy: 5, depth: 5),
+        stack(11, dy: 6, depth: 5),
+        stack(-11, dy: 5, depth: 5),
+        stack(6, dy: 1, depth: 5),
+        stack(18, depth: 5),
+      ]) {
+        waiting(shot([top], after));
+      }
+      accepted(shot([stack(11, dy: -5)], after));
+    });
+    test('a spent item or camera pan cannot manufacture a valid slide', () {
+      engine.evaluate(shot([stack(0)], before));
+      waiting({
+        ...shot([stack(11)], after),
+        'spent': ['shuffle']
+      });
+      waiting(shot([stack(11)], after, drift: 8));
+      waiting(shot([stack(4)], after, drift: -7));
+      accepted(shot([stack(11)], after));
+    });
+    test('the same short offset seen on the last board pick cannot count again',
+        () {
+      engine.evaluate(boardPick(0, stack(0)));
+      expect(engine.evaluate(boardPick(1, stack(8)))['steps'], 1);
+      final log = engine.read('round-v1.json');
+      accepted(boardPick(1, stack(8)));
+      expect(engine.read('round-v1.json'), log);
+      Json add(int dx) => boardPick(1, stack(dx))..['tray'] = [2, 1];
+      for (final restart in [false, true]) {
+        if (restart) engine.close();
+        final result = engine.evaluate(add(8));
+        expect(result['awaitingMove'], true);
+        expect(result['steps'], 1);
+        if (restart) {
+          expect(result['restoredItems'], boardPick(0, stack(0))['items']);
+        }
+        expect(engine.read('round-v1.json'), log);
+      }
+      expect(engine.evaluate(add(7))['awaitingMove'], true);
+      expect(engine.evaluate(add(11))['steps'], 2);
+      engine.close();
+      expect(engine.evaluate(add(11))['steps'], 2);
+    });
+    test('no change in the hand or a dropped stripe alone cannot prove a pick',
+        () {
+      engine.evaluate(shot([stack(0)], [3]));
+      for (final dx in [8, 8, 8]) {
+        final still = engine.evaluate(shot([stack(dx)], [3]));
+        expect(still['steps'], 0);
+        expect(still['outOfSync'], isNot(true));
+      }
+      waiting(shot([stack(8)], [3, 1]));
+      waiting(shot([stack(0, depth: 5)], [3, 1]));
+      accepted(shot([stack(11)], [3, 1]));
+    });
+    test('two stacks moving one step cannot be disambiguated by depth', () {
+      engine.evaluate(shot([stack(0), stack(0, x: 180)], before));
+      waiting(shot([stack(8), stack(11, x: 180, depth: 5)], after));
+      waiting(shot([stack(11, dy: 5), stack(8, x: 180)], after));
+      accepted(shot([stack(8), stack(0, x: 180, depth: 5)], after));
+    });
+    test('idle offsets never rebase the next real stack move', () {
+      engine.evaluate(shot([stack(0)], before));
+      for (final dx in [7, 8, 8]) {
+        expect(engine.evaluate(shot([stack(dx)], before))['outOfSync'],
+            isNot(true));
+      }
+      waiting(shot([stack(11, depth: 5)], before));
+      accepted(shot([stack(11, depth: 5)], after));
+    });
+    test('a passive offset cannot correct an incomplete slide', () {
+      engine.evaluate(shot([stack(0)], before));
+      expect(
+          engine.evaluate(shot([stack(7)], before))['outOfSync'], isNot(true));
+      waiting(shot([stack(17, depth: 5)], after));
+      accepted(shot([stack(11, depth: 5)], after));
+    });
     test('do not excuse an actual slide or two missing board tiles', () {
       engine.evaluate(boardPick(0, stack(0)));
       waiting(boardPick(1, stack(8, depth: 5)));
@@ -305,8 +426,8 @@ void main() {
       Json other(int dx) => stack(dx, x: 180);
       engine.evaluate(shot([stack(0, depth: 5), other(0)], before));
       engine.evaluate(shot([other(5), stack(0, depth: 5)], before));
-      waiting(shot([stack(8, depth: 5), other(0)], after));
-      accepted(shot([stack(11, depth: 5), other(0)], after));
+      waiting(shot([stack(7, depth: 5), other(0)], after));
+      accepted(shot([stack(8, depth: 5), other(0)], after));
     });
     test('two corrected sources still cannot prove which stack was picked', () {
       Json other(int dx, int d) => stack(dx, x: 180, depth: d);

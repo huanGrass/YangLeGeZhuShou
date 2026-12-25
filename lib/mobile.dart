@@ -61,9 +61,10 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
         tip = info['risk'];
       }
       final list = b.ranked(limit);
+      final firstLabel = info['scoreMode'] == 'probe' ? '试探' : '首选';
       for (int i = 0; i < list.length; i++) {
         final tile = b.tiles[list[i]];
-        final label = i == 0 ? '首选' : tile.score!.toStringAsFixed(1);
+        final label = i == 0 ? firstLabel : tile.score!.toStringAsFixed(1);
         marks.add(
             [tile.x, tile.y, tile.size, label, i == 0 ? 'first' : 'score']);
       }

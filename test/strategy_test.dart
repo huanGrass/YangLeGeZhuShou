@@ -697,6 +697,61 @@ globalThis.advise=msg=>{
     expect(resumed.containsKey('sequence'), isFalse);
     expect(engine.evaluate(after)['steps'], 2);
   }, skip: skip);
+  test('4/7 needs both blockers of the fork, the hay needs four picks', () {
+    const fork = 2, hay = 7, wool = 9;
+    const hand = [1, fork, 3, 3];
+    Json frame(List<int> tray, List<int> blockers, {bool known = true}) {
+      final cards = [
+        card(767, 454, 4, depth: 6),
+        card(125, 481, 5, depth: 8),
+        card(499, 494, 6),
+        card(446, 601, hay),
+        card(231, 708, hay),
+        {...card(445, 1030, 12), 'marked': true},
+        for (final face in blockers) card(face == wool ? 392 : 499, 1190, face),
+        if (known)
+          {
+            ...card(445, 1137, fork,
+                under: [for (int i = 0; i < blockers.length; i++) 6 + i]),
+            'marked': blockers.isEmpty,
+          },
+        card(446, 547, hay, under: [2, 3]),
+        card(446, 655, 5, under: [3]),
+        card(392, 976, 12, under: [5]),
+      ];
+      return view(cards, tray, available: {})..['pitch'] = 108;
+    }
+
+    for (final first in [wool, fork]) {
+      final engine = create();
+      final start = engine.evaluate(frame(hand, [wool, fork]));
+      expect(start['index'], anyOf(6, 7));
+      expect(start['risk'], isNull);
+      expect((start['scores'] as List)[3], isNull);
+      final other = first == wool ? fork : wool;
+      final five = first == wool ? [...hand, wool] : [1, fork, fork, 3, 3];
+      expect(engine.evaluate(frame(five, [other]))['index'], 6);
+      final six = [1, fork, fork, 3, 3, wool];
+      final finish = engine.evaluate(frame(six, []));
+      expect(finish['steps'], 2);
+      expect(finish['index'], 6);
+      final done = engine.evaluate(frame([1, 3, 3, wool], [], known: false));
+      expect(done['steps'], 3);
+      expect(done['cleared'], 3);
+    }
+
+    final unseen = frame(hand, [wool, fork], known: false);
+    final uncertain = create().evaluate(unseen);
+    expect(uncertain['index'], isNotNull);
+    expect(uncertain['scoreMode'], 'probe');
+    expect(uncertain['risk'], contains('试探'));
+    expect((uncertain['scores'] as List).whereType<num>(), hasLength(1));
+    expect((uncertain['scores'] as List)[uncertain['index']], isNotNull);
+
+    final miss = frame([1, fork, fork, 3, 3, wool], []);
+    miss['cards'][6]['face'] = 8;
+    expect(create().evaluate(miss)['index'], isNull);
+  }, skip: skip);
   test(
       '5/7, two pairs, two piles and a covered route depend on item availability',
       () {

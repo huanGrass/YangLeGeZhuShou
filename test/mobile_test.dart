@@ -40,9 +40,7 @@ Widget _dashboard({
             showWaitingHelp: waiting,
             stats: const {},
             inventory: const {},
-            rule: 'auto',
             limit: 1,
-            onRule: null,
             onLimit: (_) {},
             onItem: null,
             onReset: null,
@@ -172,6 +170,16 @@ void main() {
     expect(tools['tip'], contains('移出'));
   });
 
+  test('an unverified tray exit is labelled as a probe on the tile', () {
+    final b = sample()
+      ..apply({'index': 1, 'scoreMode': 'probe', 'risk': '没有确定三消。'});
+    final hints = mobileHints(b, 1);
+    expect(hints['tip'], '没有确定三消。');
+    expect(hints['marks'], [
+      [340, 610, 90, '试探', 'first']
+    ]);
+  });
+
   test('live hints keep one pick even with legacy sequence data', () {
     final b = sample()
       ..apply({
@@ -280,9 +288,7 @@ void main() {
                 stats: const {'verifiedSteps': 17, 'patterns': 12},
                 inventory: const {},
                 onToggle: () => taps++,
-                rule: 'auto',
                 limit: 1,
-                onRule: (_) {},
                 onLimit: (_) {},
                 onItem: (_) {},
                 onReset: () {},
@@ -350,9 +356,7 @@ void main() {
           'blind': 2,
         },
         inventory: const {'move_out': false},
-        rule: 'auto',
         limit: 3,
-        onRule: events.add,
         onLimit: (limit) => events.add('limit $limit'),
         onItem: events.add,
         onReset: () => events.add('reset'),
@@ -376,6 +380,9 @@ void main() {
       expect(find.text('已记 122 个牌位'), findsOneWidget);
       expect(find.textContaining('暗牌位'), findsNothing);
       expect(find.bySemanticsLabel('已收集闪电 8 张'), findsOneWidget);
+      for (final label in ['当前玩法', '自动', '普通', '闪电', '变色']) {
+        expect(find.text(label), findsNothing);
+      }
       for (final name in ['当前牌面', '底槽占用', '可选明牌', '暗牌 25 张', '盲堆 2 处']) {
         expect(find.textContaining(name), findsNothing);
       }
@@ -383,7 +390,6 @@ void main() {
       expect(t.widget<Text>(find.text('移出')).style!.decoration,
           TextDecoration.lineThrough);
       for (final name in [
-        '变色',
         '全部',
         '复活',
         '移出',
@@ -398,7 +404,6 @@ void main() {
       }
       await t.pumpAndSettle();
       expect(events, [
-        'color',
         'limit 110',
         'revive',
         'move_out',

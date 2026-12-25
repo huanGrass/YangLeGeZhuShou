@@ -13,12 +13,12 @@ const _gift = 'assets/wechat-appreciation.jpg';
 void _ignoreUpdates() {}
 
 void main() {
-  testWidgets('More and Back keep the current home selection', (t) async {
+  testWidgets('More and Back keep the selected score range', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(340, 510);
     addTearDown(t.view.reset);
     await t.pumpWidget(const TileApp());
-    await t.tap(find.text('闪电'));
+    await t.tap(find.text('全部'));
     await t.pumpAndSettle();
     await t.tap(find.text('更多'));
     await t.pumpAndSettle();
@@ -42,7 +42,7 @@ void main() {
     expect(
         t
             .widgetList<Semantics>(find.ancestor(
-                of: find.text('闪电'), matching: find.byType(Semantics)))
+                of: find.text('全部'), matching: find.byType(Semantics)))
             .any((s) => s.properties.selected == true),
         isTrue);
     expect(t.takeException(), isNull);

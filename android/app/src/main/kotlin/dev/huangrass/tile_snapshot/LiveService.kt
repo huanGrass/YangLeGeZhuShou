@@ -93,7 +93,7 @@ class LiveService : Service() {
         }, scanStarted + quietMs)
     }
 
-    fun confirmStack(id: Int, reply: (Boolean) -> Unit) = whenStable(id, 480L, reply)
+    fun confirmBoard(id: Int, reply: (Boolean) -> Unit) = whenStable(id, 480L, reply)
 
     fun confirmError(id: Int, reply: (ByteArray?) -> Unit) {
         whenStable(id, 1000L) { stable ->
@@ -427,11 +427,12 @@ class LiveService : Service() {
         val cards = board.getJSONArray("cards")
         if (tray !in 1 until height || cards.length() == 0) return null
         val area = BoardMotion(width, height, tray)
+        val observed = board.getJSONArray("observed")
         for (i in 0 until cards.length()) {
             val tile = cards.getJSONArray(i)
-            area.tile(tile.getInt(0), tile.getInt(1), tile.getInt(2))
+            area.tile(tile.getInt(0), tile.getInt(1), tile.getInt(2),
+                observed.getJSONObject(i).optBoolean("marked"))
         }
-        val observed = board.getJSONArray("observed")
         for (i in cards.length() until observed.length()) {
             val tile = observed.getJSONObject(i)
             area.tile(tile.getInt("x"), tile.getInt("y"), board.getInt("pitch"))

@@ -369,7 +369,7 @@ void coveredColorFrames() {
 
 // Cover three quarters with complete ordinary tiles. All dimensions are
 // relative to a half-tile grid, including the custom, asymmetric ink.
-enum class Corner { Bolt, Green, YellowBlock, Color, Blue, LowerLip, Stacked, BlankUnderRim,
+enum class Corner { Bolt, Green, YellowBlock, Color, Blue, ColorHalf, BlankHalf, LowerLip, Stacked, BlankUnderRim,
                     InnerStroke, MissingStroke, Seam };
 Board cornerScan(Corner kind, int q, int pitch) {
     int w=10*pitch,h=18*pitch,cx=5*pitch,cy=8*pitch;
@@ -397,6 +397,26 @@ Board cornerScan(Corner kind, int q, int pitch) {
         int dx=(q%2?1:-1)*pitch/4,dy=(q/2?1:-1)*pitch/4;
         rect(x+dx-pitch/8,y+dy-pitch/8,pitch/4,pitch/4,dim?0x09354a:0x0f587b);
     };
+    if(kind==Corner::ColorHalf || kind==Corner::BlankHalf){
+        // A blue top half above two distinct selectable blockers. The
+        // matching bright copy is on the right. Only the lower half is hidden.
+        auto panel=[&](int x,int y,bool dim){
+            rect(x-pitch/2,y-pitch/2,pitch,pitch,0x18251f);
+            rect(x-r,y-r,2*r,2*r,dim?0x818f99:0xf6ffcd);
+        };
+        auto glyph=[&](int x,int y,bool dim){
+            symbol(x,y,dim);
+            rect(x-pitch/4-pitch/8,y-pitch/4,pitch/4,pitch/7,dim?0x09354a:0x0f587b);
+        };
+        panel(cx,cy,true);
+        if(kind==Corner::ColorHalf)glyph(cx,cy,true);
+        const int y=cy+pitch/2;
+        panel(cx-pitch/2,y,false);
+        rect(cx-pitch/2-pitch/6,y-pitch/6,pitch/3,pitch/3,0xb84412);
+        panel(cx+pitch/2,y,false);
+        glyph(cx+pitch/2,y,false);
+        return tiles::read(pixels.data(),w,h);
+    }
     const bool stacked=kind==Corner::Stacked || kind==Corner::BlankUnderRim;
     if(edge){
         rect(cx-r,cy-r,2*r,2*r,0x93997b);
@@ -440,6 +460,12 @@ Board cornerScan(Corner kind, int q, int pitch) {
 }
 
 void hiddenSpecials() {
+    for(int pitch:{64,90,108}){
+        const auto b=cornerScan(Corner::ColorHalf,1,pitch);
+        check(b.cards.size()==2 && b.hidden.size()==1 && b.hidden[0].face==b.cards[1].face &&
+              b.hidden[0].parents==std::vector<int>{0,1},"outlined blue half behind two blockers");
+        check(cornerScan(Corner::BlankHalf,1,pitch).hidden.empty(),"a blue half alone supplies no face");
+    }
     for(int pitch:{48,56,64,72,82,88,90,92,96,100,106,112,118})for(int q=0;q<4;++q){
         if(q<2){
             auto corner=cornerScan(Corner::InnerStroke,q,pitch);

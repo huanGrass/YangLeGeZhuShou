@@ -84,7 +84,6 @@ class PlaySession extends ManualSession {
                 }
                 if(this.mappedColor || this.remaining?.template)
                     probeAtFour(planned,this.base.memory,result);
-                if(result.changed && result.risk) scores.fill(null);
                 if(planned!==observed && result.checked && result.hidden && v.tray.length===5)
                     result.risk='此步依赖暗牌，请先核对盲堆色边，取一张后重新截图。';
                 if(this.activeGold && result.checked && result.action===null){
@@ -98,7 +97,11 @@ class PlaySession extends ManualSession {
                     result.risk='领奖后原位可能还有一层。取一张后先截图，确认暗牌已露出。';
                 this.check=result;
                 const chosen=v.cards.findIndex(c=>c.id===result.action);
-                if (result.routes) {
+                const probe=chosen>=0 && result.checked && !result.routes && !!result.risk;
+                if (probe) {
+                    // Scores for other speculative moves are not verified exits.
+                    scores.fill(null);
+                } else if (result.routes) {
                     // Never show a tempting score for a route rejected here.
                     for (let i=0;i<scores.length;i++)
                         if (result.routes.get(v.cards[i].id)!==result.hidden) scores[i]=null;
@@ -110,7 +113,7 @@ class PlaySession extends ManualSession {
                     scores[chosen]=observed[chosen];
                     mode='pressure';
                 }
-                report?.(scores,result.changed ? 'clear' : mode);
+                report?.(scores,probe ? 'probe' : result.changed ? 'clear' : mode);
                 return result.action;
             }
         };

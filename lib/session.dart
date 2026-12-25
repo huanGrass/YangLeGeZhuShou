@@ -1,15 +1,14 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'bindings.dart';
+import 'patterns.dart';
 import 'round.dart';
 import 'policy_runtime.dart';
 
+export 'patterns.dart' show patternSide, patternBytes, patternCapacity;
+
 const items = {'revive': '复活', 'move_out': '移出', 'undo': '撤回', 'shuffle': '洗牌'};
 const modes = {'auto': '自动判断', 'ordinary': '普通', 'gold': '闪电', 'color': '变色'};
-// Each learned face is a row-major RGB sample from the native recognizer.
-const patternSide = 16;
-const patternBytes = patternSide * patternSide * 3;
-const patternCapacity = 16;
 
 class Play {
   Play(this.engine) {
@@ -140,15 +139,22 @@ class Play {
         : [0, for (int i = 0; i < ordinary.length; i++) old + i + 1];
     if (match == null) throw 'patterns';
     final added = BytesBuilder()..add(bank);
+    final markedOnly = b.markedOnly;
     var count = old;
     for (int i = 0; i < ordinary.length; i++) {
       final next = match[i + 1];
       if (next <= old) {
         ids[ordinary[i]] = next;
       } else {
+        final sample =
+            Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes);
+        if (markedOnly.contains(ordinary[i]) &&
+            shrinkingCopy(sample, bank, data)) {
+          throw 'motion';
+        }
         if (++count > patternCapacity) throw 'patterns';
         ids[ordinary[i]] = count;
-        added.add(Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes));
+        added.add(sample);
       }
     }
     for (final i in special) {
@@ -194,9 +200,9 @@ class Play {
       waitingForSecond = true;
       return {'intro': true, 'patterns': bank.length ~/ _bytes};
     }
+    final (ids, proposed) = mapFaces(b);
     if (options['newRound'] == true) reset();
     if (options['resume'] == true) reset(keepProgress: true);
-    final (ids, proposed) = mapFaces(b);
     // Keep learned sites comparable after a window or DPI change.
     final k = 900 / b.playWidth;
     final pitch = (k * b.pitch).round();

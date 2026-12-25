@@ -8,7 +8,7 @@ import 'package:tile_snapshot/engine.dart';
 import 'package:tile_snapshot/planner.dart';
 
 void main() {
-  testWidgets('only auto and the three playable rules are selectable',
+  testWidgets('home hides the rule selector and keeps score controls',
       (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(1020, 780));
@@ -18,8 +18,10 @@ void main() {
         .widgetList<Semantics>(find.ancestor(
             of: find.text(label), matching: find.byType(Semantics)))
         .any((s) => s.properties.selected == true);
-    expect(selected('自动'), isTrue);
-    for (final label in ['普通', '闪电', '变色', '自动', '全部', '最优', '前三']) {
+    for (final label in ['当前玩法', '自动', '普通', '闪电', '变色']) {
+      expect(find.text(label), findsNothing);
+    }
+    for (final label in ['全部', '最优', '前三']) {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
       expect(selected(label), isTrue);
@@ -50,8 +52,6 @@ void main() {
         '分析牌局，推荐当前最优走法。',
         '疑难解答',
         '本地图案',
-        '当前玩法',
-        '自动',
         '牌面评分',
         '全部',
         '复活',

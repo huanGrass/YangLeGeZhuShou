@@ -1,0 +1,106 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'bindings.dart';
+import 'round.dart';
+
+// Each learned face is a row-major RGB sample from the native recognizer.
+const patternSide = 16;
+const patternBytes = patternSide * patternSide * 3;
+const patternCapacity = 16;
+
+extension ColorLearning on Board {
+  // Slots and full ordinary tiles are sampled before recoloring panels.
+  // A covered fragment cannot corroborate the size of the artwork.
+  Set<int> get markedOnly {
+    final plain = hand.toSet();
+    final marked = <int>{};
+    for (final c in observed.take(tiles.length)) {
+      if (c.containsKey('gold')) continue;
+      (c['marked'] == true ? marked : plain).add(c['face'] as int);
+    }
+    return marked..removeAll(plain);
+  }
+
+  // Give a previously unseen rotating face time to finish changing even
+  // when there is no full-size reference to compare against yet.
+  bool needsColorSettle(Uint8List? bank) {
+    final faces = markedOnly;
+    if (faces.isEmpty) return false;
+    if (bank == null || bank.isEmpty) return true;
+    final samples = BytesBuilder(copy: false);
+    for (final id in faces) {
+      final end = id * patternBytes;
+      if (id <= 0 || end > patterns.length) return true;
+      samples.add(Uint8List.sublistView(patterns, end - patternBytes, end));
+    }
+    final ids = matchPatterns(bank, samples.takeBytes());
+    return ids == null || ids.any((id) => id > bank.length ~/ patternBytes);
+  }
+}
+
+// sampleMarked replaces the blue panel with this neutral background.
+// Estimate the artwork's centre and area from contrast against it.
+const _cream = [245, 255, 205];
+
+({int mass, double x, double y}) _ink(Uint8List pixels) {
+  var mass = 0, x = 0, y = 0;
+  for (var i = 0; i < patternSide * patternSide; i++) {
+    var weight = 0;
+    for (var k = 0; k < 3; k++) {
+      weight = math.max(weight, (pixels[3 * i + k] - _cream[k]).abs());
+    }
+    if (weight < 18) continue;
+    mass += weight;
+    x += weight * (i % patternSide);
+    y += weight * (i ~/ patternSide);
+  }
+  return (mass: mass, x: x / math.max(1, mass), y: y / math.max(1, mass));
+}
+
+// A frozen intermediate frame can pass the time check. Only veto a new
+// marked sample when a larger reference explains its colour AND structure.
+// Never infer the final face from an animation or change a stored ID.
+bool shrinkingCopy(Uint8List icon, Uint8List bank, Uint8List current) {
+  final small = _ink(icon);
+  if (small.mass == 0) return false;
+  for (final samples in [bank, current]) {
+    for (var end = patternBytes; end <= samples.length; end += patternBytes) {
+      final ref = Uint8List.sublistView(samples, end - patternBytes, end);
+      final full = _ink(ref);
+      if (full.mass <= small.mass) continue;
+      final scale = math.sqrt(small.mass / full.mass);
+      if (scale < .4 || scale > .82) continue;
+
+      int channel(int x, int y, int k) =>
+          x < 0 || x >= patternSide || y < 0 || y >= patternSide
+              ? _cream[k]
+              : ref[3 * (y * patternSide + x) + k];
+
+      var error = 0.0, contrast = 0;
+      // The recognizer forces the outer ring to cream on marked samples.
+      for (var y = 1; y < patternSide - 1; y++) {
+        final v = full.y + (y - small.y) / scale;
+        final top = v.floor(), dy = v - top;
+        for (var x = 1; x < patternSide - 1; x++) {
+          final u = full.x + (x - small.x) / scale;
+          final left = u.floor(), dx = u - left;
+          for (var k = 0; k < 3; k++) {
+            double row(int j) =>
+                channel(left, j, k) * (1 - dx) + channel(left + 1, j, k) * dx;
+            final actual = icon[3 * (y * patternSide + x) + k];
+            final delta = row(top) * (1 - dy) + row(top + 1) * dy - actual;
+            error += delta * delta;
+            final ink = actual - _cream[k];
+            contrast += ink * ink;
+          }
+        }
+      }
+      // Require both low absolute error and a close fit relative to the
+      // icon's own contrast, especially for pale or sparse custom artwork.
+      const channels = (patternSide - 2) * (patternSide - 2) * 3;
+      if (error < 16 * 16 * channels && error * 5 < contrast) return true;
+    }
+  }
+  return false;
+}
