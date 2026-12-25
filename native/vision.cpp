@@ -525,6 +525,9 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
     const bool wood=lip(im.get(w/2,tr.y-1))==3;
     bool gap=false;
     std::array<int,maxPatterns+1> counts{};
+    // The lightning icon may have a complete cream card border in the tray.
+    // Detect its actual shape independently of the border, once for all slots.
+    const auto trayBolts=components(im,tr.y,tr.y+tr.h,true);
     for(int i=0;i<7;i++){
         int x=tr.x+int((i+.5)*tr.w/7),y=tr.y+tr.h/2,s=tr.h;
         centerSlot(im,x,y,s);
@@ -544,11 +547,9 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         // Only forgive it with a uniform interior and no bright card corners.
         if((!wood && flat>=78) || (!rim && flat>=70 && inner==49 && spread<=9)){gap=true;continue;}
         bool bolt=false;
-        if(rim<3){
-            auto shapes=components(im,tr.y,tr.y+s,true);
-            for(auto shape:shapes)if(std::abs(shape.x+shape.w/2-x)<.1*s &&
-                shape.w>.30*s && shape.w<.52*s && shape.h>.50*s && shape.h<.78*s)bolt=true;
-        }
+        for(auto shape:trayBolts)if(std::abs(shape.x+shape.w/2-x)<.1*s &&
+            (rim<3 || std::abs(shape.y+shape.h/2-y)<.15*s) &&
+            shape.w>.30*s && shape.w<.52*s && shape.h>.50*s && shape.h<.78*s)bolt=true;
         if(wood && !rim && !bolt && flat>=70 && inner>=48 && isolatedWoodNoise(im,x,y,s)){
             gap=true;
             continue;

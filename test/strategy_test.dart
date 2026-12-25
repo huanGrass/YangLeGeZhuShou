@@ -1457,6 +1457,60 @@ globalThis.advise=message=>{
     expect(replaced(empty: false), isFalse);
   }, skip: skip);
 
+  test('the confirmed tenth lightning waits for the separate payout frame', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': '''
+import {PlayHint} from './screen_strategy.mjs';
+globalThis.advise=message=>{
+    const {old,mid,next,bad,spent}=JSON.parse(message);
+    const game=new PlayHint(old);
+    game.session.collected=9;
+    game.advise(old);
+    const pending=game.advise(mid);
+    const invalid=game.bonusEvidence(bad);
+    const used=game.bonusEvidence(spent);
+    const before=game.steps;
+    const cleared=game.session.cleared;
+    const paid=game.advise(next);
+    const repeated=game.advise(next);
+    return JSON.stringify({pending,invalid:!!invalid,used:!!used,before,cleared,paid,repeated});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final bolt = {...card(90, 360, 17), 'gold': 1};
+    final remaining = [
+      card(180, 360, 5),
+      card(270, 360, 1),
+      card(360, 360, 2),
+      card(450, 360, 3),
+      card(540, 360, 4),
+    ];
+    final old = view([bolt, ...remaining], [13, 17, 5, 5, 10]);
+    final mid = view(remaining, [13, 17, 17, 5, 5, 10]);
+    final next = view(remaining.skip(1).toList(), []);
+    final bad = view(remaining.where((c) => c['face'] != 1).toList(), []);
+    final spent = {...next, 'spent': ['move_out']};
+    final r = runtime.evaluate({
+      'old': old, 'mid': mid, 'next': next, 'bad': bad, 'spent': spent
+    });
+    final pending = r['pending'] as Map;
+    expect(pending['awaitingMove'], isTrue);
+    expect(pending['collected'], 10);
+    expect(pending['index'], isNull);
+    expect(pending['item'], isNull);
+    expect(r['invalid'], isFalse);
+    expect(r['used'], isFalse);
+    final paid = r['paid'] as Map;
+    expect(paid['paid'], isTrue);
+    expect(paid['collected'], 10);
+    expect(paid['steps'], r['before']);
+    expect(paid['cleared'], (r['cleared'] as int) + 12);
+    expect(r['repeated']['steps'], paid['steps']);
+    expect(r['repeated']['cleared'], paid['cleared']);
+  }, skip: skip);
+
   test('lightning payout drops the exposure penalty and favors revival', () {
     final runtime = PolicyRuntime({
       ...sources,

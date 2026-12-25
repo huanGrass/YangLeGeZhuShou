@@ -91,7 +91,9 @@ export class SnapshotCheckpoint {
                 next.pendingShuffle=events.at(-1).pendingShuffle;
             }
             if(last.batch)game.restoreLegacyOffer(last,result);
-            if(!game.checkSequence(next)){
+            // A payout can be the first image after restarting. Its separate
+            // evidence check is read-only; recommend will apply it exactly once.
+            if(!game.bonusEvidence?.(next) && !game.checkSequence(next)){
                 const change=game.transition(next);
                 if(!change?.gap){
                     // The tray can arrive before the stack moves. Restore

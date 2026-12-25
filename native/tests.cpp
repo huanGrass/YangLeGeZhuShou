@@ -21,7 +21,7 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
             buf[i]=rgb>>16;buf[i+1]=rgb>>8;buf[i+2]=rgb;buf[i+3]=255;
         }
     };
-    const bool wood=special>=15 && special<=17;
+    const bool wood=(special>=15 && special<=17) || special==31 || special==32;
     if(wood)fill(36,870,568,10,0xc2812d);
     else fill(30,870,580,10,0x6b6660);
     fill(30,880,580,90,wood||special==18?0x965b1b:0x55514d);
@@ -38,7 +38,18 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
     glyph(390,450,28,false);
     if(afterPick)glyph(79,920,37,true);
     else glyph(520,450,28,true);
-    if(special==1){
+    if(special>=29 && special<=32){
+        // A collected lightning has ordinary bright corners. A similarly
+        // sized yellow rectangle must remain a normal icon. Test both lips.
+        fill(42,883,74,74,0xf6ffcd);
+        for(int i=0;i<50;i++){
+            int left=i<=24?19-i*19/24:15-(i-25)*10/24;
+            int right=i<=24?25-i*10/24:32-(i-25)*19/24;
+            if(i>=22 && i<=27){left=0;right=32;}
+            if(special==30 || special==32){left=0;right=32;}
+            fill(63+left,895+i,right-left,1,0xffef32);
+        }
+    }else if(special==1){
         fill(229,589,62,62,0xe7b413);
         fill(232,592,56,28,0xd7eeff);
         fill(232,620,56,28,0x91cce4);
@@ -575,6 +586,13 @@ int main() {
           "partly depleted lightning charge");
     auto pale=customScan(false,false,20);
     check(pale.cards.size()==5 && pale.cards.back().bolt,"lightning on cream with detached specks");
+    for(int mode:{29,30,31,32}){
+        auto tray=customScan(false,false,mode);
+        check(tray.error.empty() && tray.hand.size()==1 && tray.slots.size()==1,
+              "recognize full-border yellow tray tile");
+        check(tray.slots.front().bolt==(mode==29 || mode==31),
+              "full-border lightning versus ordinary yellow icon");
+    }
     auto sample=customScan(false,false);
     auto first=reinterpret_cast<const uint8_t*>(sample.patterns.data());
     auto withBank=customScan(false,true,0,first,2*sizeof(tiles::Pattern));

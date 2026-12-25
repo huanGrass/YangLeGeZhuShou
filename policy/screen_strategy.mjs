@@ -211,11 +211,23 @@ export class PlayHint extends HintSession {
             s.world.colors.canChange(old.face,now.face)) &&
             !s.world.colors.fixed.has(s.token(old)-1);
     }
-    afterBonus(input) {
-        // Re-anchor the input reader after an unpredictable reward. Carry
-        // the pre-reward dependency graph separately from the click log.
-        if (this.session.collected!==9 || input.tray.length || !this.frame ||
-            input.cards.some(c=>c.gold>0) || !input.cards.length) return false;
+    pendingBonus() {
+        // The tenth timed card can reach the tray one capture before the
+        // payout. Only an actually verified timed pick qualifies.
+        const hand=this.frame?.view.tray, previous=this.beforePick?.tray;
+        if (this.paid || this.session.collected!==10 || !hand?.length || !previous ||
+            this.picked?.face!==17 || !(this.picked.gold>=1 && this.picked.gold<=4) ||
+            this.picked.reserve || this.picked.parents.length) return false;
+        const expected=[...previous,17];
+        const rest=expected.filter(f=>f===17).length===3 ? expected.filter(f=>f!==17) : expected;
+        return rest.length===hand.length && rest.slice().sort((a,b)=>a-b)
+            .every((f,i)=>f===hand.slice().sort((a,b)=>a-b)[i]);
+    }
+    bonusEvidence(input) {
+        const delayed=this.pendingBonus();
+        // Do not count a second pick if the tenth one is already verified.
+        if (this.paid || (!delayed && this.session.collected!==9) || input.tray.length || !this.frame ||
+            (delayed && input.spent?.length) || input.cards.some(c=>c.gold>0) || !input.cards.length) return null;
         const old=this.frame.view;
         const tops=input.cards.filter(c=>!c.parents.length);
         const gone=old.cards.filter(c=>!c.parents.length && !tops.some(n=>
@@ -223,11 +235,11 @@ export class PlayHint extends HintSession {
             // A fresh lightning tile one stack step away may have
             // the same face, but is no longer the collected timer.
             Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<this.session.pitch*(c.blind ? .10 : .12)));
-        let timer=gone.find(c=>c.gold>0);
+        let timer=delayed ? null : gone.find(c=>c.gold>0);
         // A new, untimed copy may replace the lightning at the same centre.
         // Even with no other disappearance, a single ordinary pick cannot
         // empty a hand of four or more. Require one timer and no item use.
-        if(!timer && old.tray.length>=3 && (gone.length || old.tray.length>=4) &&
+        if(!delayed && !timer && old.tray.length>=3 && (gone.length || old.tray.length>=4) &&
             !input.spent?.length){
             const active=old.cards.filter(c=>!c.parents.length && !c.reserve && c.gold>0);
             if(active.length===1 && tops.some(c=>!c.reserve && c.face===17 &&
@@ -235,13 +247,13 @@ export class PlayHint extends HintSession {
                 Math.max(Math.abs(c.x-active[0].x),Math.abs(c.y-active[0].y))<this.session.pitch*.10))
                 timer=active[0];
         }
-        if(!timer)return false;
+        if(!delayed && !timer)return null;
         // A payout can remove the entire old surface and reveal the last
         // triple. Still check every vanished face against its quota below.
         const lastTriple=input.cards.length===3 && tops.length===3 && tops[0].face &&
             tops.every(c=>c.face===tops[0].face) && !input.spent?.length;
         if(!lastTriple && gone.length===old.cards.filter(c=>!c.parents.length).length)return false;
-        const hand=[...old.tray,17];
+        const hand=delayed ? old.tray : [...old.tray,17];
         const triple=hand.filter(f=>f===17).length===3;
         const rest=triple ? hand.filter(f=>f!==17) : hand;
         const quota=new Map(rest.map(f=>[f,3-rest.filter(n=>n===f).length]));
@@ -250,8 +262,15 @@ export class PlayHint extends HintSession {
             if (!quota.get(c.face)) return false;
             quota.set(c.face,quota.get(c.face)-1);
         }
+        return {old,timer,delayed,triple,rest};
+    }
+    afterBonus(input) {
+        // Re-anchor after the verified reward while retaining the original map.
+        const evidence=this.bonusEvidence(input);
+        if(!evidence)return false;
+        const {old,timer,delayed,triple,rest}=evidence;
         const cleared=this.session.cleared+3*(Number(triple)+Math.max(1,new Set(rest).size));
-        const steps=this.steps+1;
+        const steps=this.steps+Number(!delayed);
         const remaining=new Remaining(this.session,old,timer);
         const fresh=new PlayHint(input);
         fresh.session.remaining=remaining;
@@ -282,9 +301,11 @@ export class PlayHint extends HintSession {
         const r=super.advise(input,won);
         if (!r) return null;
         const issue=s.remaining?.save();
+        const waiting=this.pendingBonus();
         return {...r,...s.world.status(s.mode),profile:s.mode,detected:s.detected,
+            ...(waiting ? {index:null,item:null,scores:r.scores.map(()=>null),awaitingMove:true} : {}),
             cloudMap:this.history?.original?.cloud,
-            checked:!!s.check?.checked,risk:s.check?.risk,rerouted:!!s.check?.changed,
+            checked:!waiting && !!s.check?.checked,risk:waiting ? '等待闪电奖励结束。' : s.check?.risk,rerouted:!!s.check?.changed,
             paid:!!this.paid,visibleStacks:s.goldMap?.stacks.status()??[],
             issue:issue??r.issue,
             collected:s.collected};

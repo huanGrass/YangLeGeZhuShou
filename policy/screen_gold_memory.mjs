@@ -90,7 +90,8 @@ export class GoldMemory {
         }else if(c)this.taken.push(c);
     }
     reward(old,now,timer){
-        this.confirm(1,timer);
+        // Null means the timed pick was already confirmed in an earlier frame.
+        if(timer)this.confirm(1,timer);
         this.after=true;
         // Recheck the surrounding structure after the random removal.
         // A card can only survive if its position, face, and visible

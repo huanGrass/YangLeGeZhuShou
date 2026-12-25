@@ -193,7 +193,7 @@ export class Remaining {
         const grid=r.site;
         const [ox,oy]=r.slots?.[0]??[0,0];
         this.locate=grid??(c=>Math.round((c.x-ox)*8/s.pitch)+1024*Math.round((c.y-oy)*8/s.pitch));
-        this.path=grid ? [...r.picks.map(site),grid(timer)] : null;
+        this.path=grid ? [...r.picks.map(site),...(timer ? [grid(timer)] : [])] : null;
         this.buckets=new Map();
         const graph=!s.complete && forecast(s,view,true);
         const source=graph?model(graph,new Set()):m;
@@ -210,7 +210,7 @@ export class Remaining {
             const k=source.slots.get(id+1);
             if(k!==undefined)this.live[k]=0;
         }
-        const picked=source.slots.get(s.token(timer));
+        const picked=timer ? source.slots.get(s.token(timer)) : undefined;
         if(picked!==undefined)this.live[picked]=0;
         this.before=view.cards.filter(c=>c!==timer && !c.reserve && !c.parents.length)
             .map(c=>[this.locate(c),source.slots.get(s.token(c))]);

@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:pub_semver/pub_semver.dart';
 
 const appName = '羊了个助手';
-const appVersion = '1.0.9';
+const appVersion = '1.0.10';
 final currentVersion = Version.parse(appVersion);
 const repository = 'huanGrass/YangLeGeZhuShou';
 const projectUrl = 'https://github.com/$repository';
