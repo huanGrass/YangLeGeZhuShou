@@ -274,6 +274,16 @@ class LiveService : Service() {
         })
     }
 
+    // A published map arrived after the first hint. Removing the old
+    // overlay supplies a fresh frame even on a completely static board.
+    fun refreshOpening() {
+        if (closed || paused || inAssistant || layer == null || scanning) return
+        hide()
+        controls?.clearForFrame()
+        signature = null
+        scheduleRead()
+    }
+
     private fun menuClosed() {
         if (closed || paused || inAssistant || bank == null || layer != null) return
         // A drag or open menu can consume the only frame of a static board.

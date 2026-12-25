@@ -272,7 +272,7 @@ export class ManualHistory {
         this.issue=null;
     }
     update(previous,current,pick,undo,won,world,revealed=false) {
-        if (!this.file) return;
+        if (!this.file || this.original?.cloud) return;
         try {
             const newStacks=world?.stacks && JSON.stringify(world.stacks)!==JSON.stringify(this.savedStacks??this.original?.world?.stacks);
             const newColors=(world?.colors?.length??0)>(this.savedColors??this.original?.world?.colors?.length??0);

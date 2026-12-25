@@ -47,7 +47,7 @@ void main() {
       await tester.pumpAndSettle();
       for (final label in [
         '启动提示',
-        '仅通过画面提供选牌建议，无法保证通关。',
+        '根据画面和地图提供建议，无法保证通关。',
         '检查更新',
         '本地图案',
         '当前玩法',

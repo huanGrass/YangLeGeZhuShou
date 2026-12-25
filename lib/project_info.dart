@@ -277,6 +277,10 @@ void _push(BuildContext context, String title, List<Widget> children) {
 void _notes(BuildContext context) {
   const history = [
     (
+      '1.0.5',
+      'Windows 和安卓自动同步当天的每日挑战和大世界地图。第二关开局匹配后即可使用完整的牌位和遮挡关系。点「云图已同步」可查看详情。断网时优先使用当天缓存，未匹配时继续使用本地记忆。'
+    ),
+    (
       '1.0.4',
       '安卓减少了临近通关时因小羊走动而一直等待画面稳定的情况。两端改进了变色牌浅色金边和蓝色图案的识别，修复了部分设备上绿色底槽偏色导致识别失败的问题。'
     ),

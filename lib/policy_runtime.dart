@@ -40,6 +40,13 @@ class PolicyRuntime {
   PolicyRuntime(this.sources, this.dir);
   final Map<String, String> sources;
   final Directory? dir;
+  Map<String, dynamic>? _cloudMaps;
+  bool _cloudChanged = false;
+  set cloudMaps(Map<String, dynamic>? maps) {
+    _cloudMaps = maps;
+    _cloudChanged = true;
+  }
+
   static final _safe =
       RegExp(r'^(manual-v1-\d{1,3}-[a-f0-9]{64}|round-v1|patterns-v1)\.json$');
   Pointer<Void> _ptr = nullptr;
@@ -100,6 +107,8 @@ class PolicyRuntime {
 
   Object? _request(String op, String value) {
     switch (op) {
+      case 'cloud':
+        return _cloudMaps;
       case 'module':
         return sources[value]!;
       case 'sha256':
@@ -144,7 +153,9 @@ class PolicyRuntime {
   Map<String, dynamic> evaluate(Map<String, dynamic> observation) {
     if (_ptr == nullptr) _ptr = _start();
     final host = NativeCallable<HostFn>.isolateLocal(_host);
-    final msg = _bytes(jsonEncode(observation));
+    final msg = _bytes(jsonEncode(
+        _cloudChanged ? {...observation, 'cloudChanged': true} : observation));
+    _cloudChanged = false;
     Pointer<Uint8> out = nullptr;
     try {
       out = _step(_ptr, msg, host.nativeFunction);

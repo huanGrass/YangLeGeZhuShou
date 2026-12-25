@@ -54,6 +54,8 @@ export class SnapshotCheckpoint {
             if(log.version!==1 || !Array.isArray(events) || !events.length || events.length>1024 ||
                !Number.isSafeInteger(log.steps) || log.steps<0 || !isOpening(events[0]))return null;
             const last=events.at(-1);
+            // Step zero must recheck today's publication, including after midnight.
+            if(log.prior?.cloud && !log.steps && isOpening(input))return null;
             const normal=compatible(last,input);
             if(!normal && (Math.abs(last.pitch-input.pitch)>4 ||
                tops(input).length<tops(last).length-15 || tops(input).length>tops(last).length+45))return null;

@@ -13,6 +13,8 @@ class AssistantHome extends StatelessWidget {
     required this.notice,
     this.lastWarning,
     required this.stats,
+    this.cloudStatus,
+    this.onCloud,
     required this.inventory,
     required this.onToggle,
     this.onResume,
@@ -36,6 +38,8 @@ class AssistantHome extends StatelessWidget {
   final String notice;
   final String? lastWarning;
   final Map<String, dynamic> stats;
+  final String? cloudStatus;
+  final VoidCallback? onCloud;
   final Map<String, bool> inventory;
   final VoidCallback? onToggle, onSave, onResume;
   final String rule;
@@ -262,7 +266,7 @@ class AssistantHome extends StatelessWidget {
                           fontWeight: FontWeight.w800, fontSize: 17)))),
           SizedBox(height: compact ? 5 : 9),
           const Center(
-              child: Text('仅通过画面提供选牌建议，无法保证通关。',
+              child: Text('根据画面和地图提供建议，无法保证通关。',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                       fontSize: 13, height: 1.4, color: Color(0xffc2ded3)))),
@@ -315,7 +319,12 @@ class AssistantHome extends StatelessWidget {
                       ? 22
                       : 26,
               color: line),
-          _row('地图记忆', _fit(Text(_mapSummary, style: _value))),
+          _row(
+              '地图记忆',
+              Row(children: [
+                Expanded(child: _fit(Text(_mapSummary, style: _value))),
+                if (cloudStatus != null) _action(cloudStatus!, onCloud),
+              ])),
           const SizedBox(height: 2),
           _row('本地图案', _patterns()),
         ]));
@@ -458,6 +467,11 @@ class AssistantHome extends StatelessWidget {
   String get _mapSummary {
     if (stats['intro'] == true || stats.isEmpty) return '从第二关开局开始记录';
     if (stats['outOfSync'] == true) return '已保留上次确认的记录';
+    final cloud = stats['cloudMap'];
+    if (cloud != null) {
+      final kind = cloud['kind'] == 'daily' ? '每日挑战' : '大世界';
+      return '已匹配$kind · ${stats["known"]} 张';
+    }
     if (stats['learning'] == false) return '中途接入，本局不记录地图';
     if (stats['known'] == null) return '等待识别';
     final prefix = stats['paid'] == true

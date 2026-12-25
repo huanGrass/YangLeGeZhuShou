@@ -12,6 +12,7 @@ class Planner {
   Planner({this.memoryOnly = false});
   final bool memoryOnly;
   Future<SendPort>? _start;
+  Map<String, dynamic>? cloudMaps, _sentMaps;
   Uint8List? _bank;
   Future<Uint8List?> templates() async {
     await (_start ??= _init());
@@ -54,6 +55,10 @@ class Planner {
         input.close();
         return;
       }
+      if (message is Map<String, dynamic>) {
+        play.engine.cloudMaps = message.isEmpty ? null : message;
+        return;
+      }
       final reply = message[0] as SendPort;
       try {
         final b = message[1] as Board?;
@@ -82,6 +87,10 @@ class Planner {
     final port = await (_start ??= _init());
     final reply = ReceivePort();
     try {
+      if (!identical(_sentMaps, cloudMaps)) {
+        port.send(cloudMaps ?? <String, dynamic>{});
+        _sentMaps = cloudMaps;
+      }
       port.send([reply.sendPort, b, options]);
       final answer = await reply.first.timeout(const Duration(seconds: 26));
       if (answer is String) throw answer;
@@ -96,5 +105,6 @@ class Planner {
   void close() {
     _start?.then((port) => port.send(null), onError: (Object e) {});
     _start = null;
+    _sentMaps = null;
   }
 }

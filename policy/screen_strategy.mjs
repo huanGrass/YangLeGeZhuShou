@@ -19,8 +19,7 @@ const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,
 
 import {applyStructure,Remaining} from './screen_structure.mjs';
 
-// Only evidence from a verified observation can set the current round's rules.
-// A map learned in a different round can supply geometry, never the mode.
+// Without a verified daily template, infer special rules from visible evidence.
 function specialMode(view) {
     if (view.tray.includes(17) || view.cards.some(c=>c.face===17 || hasLightningEdge(c)))
         return 'gold';
@@ -163,8 +162,8 @@ class PlaySession extends ManualSession {
 export class PlayHint extends HintSession {
     constructor(input,history=null) {
         super(input,history,PlaySession);
-        if(input.resumeMode==='color' || input.resumeMode==='gold')
-            this.session.detected=input.resumeMode;
+        const mode=history?.original?.cloud?.mode??input.resumeMode;
+        if(mode==='color' || mode==='gold')this.session.detected=mode;
     }
     mayRecolor(old,now,pick,item,input){
         const s=this.session,hand=this.frame.view.tray;
@@ -247,6 +246,7 @@ export class PlayHint extends HintSession {
         if (!r) return null;
         const issue=s.remaining?.save();
         return {...r,...s.world.status(s.mode),profile:s.mode,detected:s.detected,
+            cloudMap:this.history?.original?.cloud,
             checked:!!s.check?.checked,risk:s.check?.risk,rerouted:!!s.check?.changed,
             paid:!!this.paid,visibleStacks:s.goldMap?.stacks.status()??[],
             issue:issue??r.issue,

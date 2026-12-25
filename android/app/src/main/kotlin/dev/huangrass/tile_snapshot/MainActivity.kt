@@ -99,6 +99,10 @@ class MainActivity : FlutterActivity() {
                     LiveService.running?.changePause(false)
                     result.success(null)
                 }
+                "refreshOpening" -> {
+                    LiveService.running?.refreshOpening()
+                    result.success(null)
+                }
                 "dataFolder" -> result.success(java.io.File(filesDir, "tile_memory").absolutePath)
                 "openProject" -> {
                     val path = call.arguments as? String

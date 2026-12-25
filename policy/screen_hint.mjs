@@ -1,6 +1,7 @@
 // Keep one verified game per panel. The player alone operates the game.
 import {HintSession} from './screen_hint_session.mjs';
 import {ManualHistory,isOpening,matchesOpening} from './screen_learning.mjs';
+import {attachCloud} from './cloud_map.mjs';
 
 const folder='maps';
 let game=null, partial=null;
@@ -78,6 +79,16 @@ function recommend(input,Session) {
         return result || {complete:false};
     }
     if ('layout' in input) throw Error('截图评分不接受外部地图');
+    // A slow download can finish after the first frame. Only re-evaluate
+    // the same untouched opening, never switch maps after a confirmed pick.
+    if(input.cloudChanged && game?.steps===0 && isOpening(input) &&
+       matchesOpening(game.history?.anchor,input) && !game.repeatChoices?.length &&
+       !game.history.pendingReveal && !input.pendingShuffle && !input.undoFace){
+        const history=new ManualHistory(folder,input);
+        if(attachCloud(history,input) || game.history.original?.cloud)
+            game=new Session(input,history);
+    }
+    delete input.cloudChanged;
     if (game) {
         const result=game.acceptSequence?.(input)??game.advise(input);
         if (result) {
@@ -104,6 +115,7 @@ function recommend(input,Session) {
                 .map(c=>c.face))].sort((a,b)=>a-b);
         }
         const history=new ManualHistory(folder,input);
+        attachCloud(history,input);
         game=new Session(input,history);
         partial=null;
         const result=game.advise(input);

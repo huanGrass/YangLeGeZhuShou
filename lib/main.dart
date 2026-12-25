@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'cloud_maps.dart';
 import 'failure.dart';
 import 'frame_stability.dart';
 import 'package:flutter/material.dart';
@@ -19,6 +20,10 @@ import 'updates.dart';
 import 'update_dialog.dart';
 
 void main() => runApp(const TileApp());
+
+Future<Directory> _dataFolder() async => Platform.isAndroid
+    ? Directory((await images.invokeMethod<String>('dataFolder'))!).parent
+    : Directory('${File(Platform.resolvedExecutable).parent.path}/data');
 
 class TileApp extends StatelessWidget {
   const TileApp({super.key, this.grab, this.save});
@@ -59,9 +64,10 @@ typedef CaptureFrame = Future<ScanResult> Function(bool, Board?);
 typedef SaveFrame = Future<String?> Function(ScanResult frame);
 
 class ReviewPage extends StatefulWidget {
-  const ReviewPage({super.key, required this.grab, this.save});
+  const ReviewPage({super.key, required this.grab, this.save, this.cloud});
   final CaptureFrame? grab;
   final SaveFrame? save;
+  final CloudMaps? cloud;
   @override
   State<ReviewPage> createState() => _ReviewState();
 }
@@ -74,12 +80,74 @@ class _ReviewState extends State<ReviewPage> {
           ? Abi.current() == Abi.androidX64
               ? PackageTarget.x64
               : PackageTarget.arm64
-          : PackageTarget.windows, () async {
-    final dir = Platform.isAndroid
-        ? Directory((await images.invokeMethod<String>('dataFolder'))!).parent
-        : Directory('${File(Platform.resolvedExecutable).parent.path}/data');
-    return File('${dir.path}/update-check.json');
-  });
+          : PackageTarget.windows,
+      () async => File('${(await _dataFolder()).path}/update-check.json'));
+  late final _cloud = widget.cloud ??
+      CloudMaps(() async =>
+          File('${(await _dataFolder()).path}/cloud-map-v1.json.gz'));
+  String? _syncDay;
+  bool _syncing = false;
+  Timer? _nextSync;
+
+  Future<void> _syncMaps() async {
+    final day = mapDay(DateTime.now());
+    if (_syncing || _planner.cloudMaps?['date'] == day) return;
+    _nextSync?.cancel();
+    setState(() {
+      _syncDay = day;
+      _syncing = true;
+      _planner.cloudMaps = null;
+    });
+    final maps = await _cloud.load(day);
+    if (!mounted) return;
+    _syncing = false;
+    final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+    final midnight = DateTime.utc(now.year, now.month, now.day + 1);
+    if (day != mapDay(DateTime.now())) return _syncMaps();
+    setState(() => _planner.cloudMaps = maps);
+    const retry = Duration(minutes: 30);
+    final untilTomorrow = midnight.difference(now);
+    _nextSync = Timer(
+        maps == null && retry < untilTomorrow ? retry : untilTomorrow,
+        _syncMaps);
+    if (maps == null) return;
+    await _sampling?.future;
+    if (!mounted ||
+        !_active ||
+        _status['steps'] != 0 ||
+        _status['outOfSync'] == true ||
+        _status['cloudMap'] != null) return;
+    await _adjust();
+    if (mounted &&
+        Platform.isAndroid &&
+        _monitor &&
+        _status['cloudMap'] != null) {
+      await images.invokeMethod<void>('refreshOpening');
+    }
+  }
+
+  void _mapDetails() {
+    final maps = _planner.cloudMaps;
+    if (maps == null) return;
+    String info(String key) {
+      final map = maps[key];
+      return '${modes[map["mode"]]} · ${map["layout"].length} 个牌位';
+    }
+
+    showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: const Text('今日云地图'),
+              content: Text('${maps["date"]}（北京时间）\n\n'
+                  '每日挑战　${info("daily")}\n大世界　　${info("world")}\n\n'
+                  '从第二关开局识别，牌位一致时自动匹配。未匹配时继续使用本地记忆。'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('知道了')),
+              ],
+            ));
+  }
 
   Future<void> _checkAtStartup() async {
     try {
@@ -150,14 +218,17 @@ class _ReviewState extends State<ReviewPage> {
   }
 
   Future<Map<String, dynamic>> _plan(Board b,
-          [Map<String, dynamic> options = const {}]) async =>
-      b.observed.isEmpty
-          ? <String, dynamic>{}
-          : await _planner.send(b, {
-              'rules': _rules,
-              if (_betweenBoards) 'returned': true,
-              ...options,
-            });
+      [Map<String, dynamic> options = const {}]) async {
+    // Also check on capture in case the device was asleep at midnight.
+    if (_syncDay != null && _syncDay != mapDay(DateTime.now())) _syncMaps();
+    return b.observed.isEmpty
+        ? <String, dynamic>{}
+        : await _planner.send(b, {
+            'rules': _rules,
+            if (_betweenBoards) 'returned': true,
+            ...options,
+          });
+  }
 
   void _accept(Board b, Map<String, dynamic> result) {
     _board = b;
@@ -205,11 +276,12 @@ class _ReviewState extends State<ReviewPage> {
   @override
   void initState() {
     super.initState();
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _checkAtStartup();
-      });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final testing = Platform.environment.containsKey('FLUTTER_TEST');
+      if (!testing || widget.cloud != null) _syncMaps();
+      if (!testing) _checkAtStartup();
+    });
     if (Platform.isAndroid) {
       images.setMethodCallHandler((call) async {
         switch (call.method) {
@@ -246,6 +318,7 @@ class _ReviewState extends State<ReviewPage> {
   void dispose() {
     _version++;
     _timer?.cancel();
+    _nextSync?.cancel();
     _hints.close();
     _planner.close();
     if (Platform.isAndroid) images.setMethodCallHandler(null);
@@ -532,6 +605,16 @@ class _ReviewState extends State<ReviewPage> {
         lastWarning: _lastLiveWarning,
         onResume: _mobilePaused ? _resumeLive : null,
         stats: _status,
+        cloudStatus: _syncing
+            ? '云图同步中'
+            : _planner.cloudMaps != null
+                ? '云图已同步'
+                : '重试同步',
+        onCloud: _syncing
+            ? null
+            : _planner.cloudMaps != null
+                ? _mapDetails
+                : _syncMaps,
         inventory: _items,
         onToggle: _manual && !_monitor ? null : _toggle,
         rule: _rules,

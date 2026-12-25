@@ -171,7 +171,7 @@ void main() {
             running ? findsOneWidget : findsNothing);
         expect(find.text('更多').hitTestable(), findsOneWidget);
         expect(find.text('检查更新'), findsOneWidget);
-        expect(find.text('仅通过画面提供选牌建议，无法保证通关。').hitTestable(), findsOneWidget);
+        expect(find.text('根据画面和地图提供建议，无法保证通关。').hitTestable(), findsOneWidget);
         expect(find.textContaining('截图需手动保存'), findsNothing);
         expect(find.text('请确认悬浮窗和屏幕共享权限。'),
             state == 'starting' ? findsOneWidget : findsNothing);
@@ -238,7 +238,7 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('3 / 4'), findsOneWidget);
-      final disclaimer = find.text('仅通过画面提供选牌建议，无法保证通关。');
+      final disclaimer = find.text('根据画面和地图提供建议，无法保证通关。');
       expect(disclaimer.hitTestable(), findsOneWidget);
       expect(t.getTopLeft(disclaimer).dy,
           greaterThan(t.getBottomLeft(find.bySubtype<FilledButton>()).dy));
