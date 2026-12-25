@@ -91,6 +91,93 @@ void main() {
   }
 
   group('automatic stack picks', () {
+    Json boardPick(int count, Json side, {bool color = false}) {
+      final input = shot([], [2, 3, 4].take(count).toList());
+      input['cards'] = [
+        ...[tile(180, 360, 2), tile(450, 540, 3), tile(630, 810, 4)]
+            .skip(count),
+        tile(180, 720, 7),
+        {...tile(450, 270, 5), 'marked': color},
+        tile(270, 990, 8),
+        tile(630, 360, 6),
+        side,
+      ];
+      if (color) input['colorFaces'] = [5];
+      return input;
+    }
+
+    for (final color in [false, true]) {
+      for (final shifted in [false, true]) {
+        test(
+            'third board pick survives unrelated stack noise '
+            '(color=$color, shifted=$shifted)', () {
+          for (int i = 0; i <= 2; i++) {
+            final r = engine.evaluate(boardPick(i, stack(0), color: color));
+            expect(r['steps'], i);
+          }
+          final noisy = boardPick(3, shifted ? stack(5) : stack(0, depth: 5),
+              color: color);
+          for (final frame in [
+            noisy,
+            noisy,
+            boardPick(3, stack(0), color: color)
+          ]) {
+            final result = engine.evaluate(frame);
+            expect(result['outOfSync'], isNot(true));
+            expect(result['steps'], 3);
+            expect(result['profile'], color ? 'color' : 'ordinary');
+          }
+        });
+      }
+    }
+    test('do not excuse an actual slide or two missing board tiles', () {
+      engine.evaluate(boardPick(0, stack(0)));
+      waiting(boardPick(1, stack(8, depth: 5)));
+      waiting(boardPick(1, stack(11)));
+      final missing = boardPick(1, stack(5));
+      (missing['cards'] as List).removeAt(0);
+      waiting(missing);
+      accepted(boardPick(1, stack(0)));
+    });
+    test('a short shift or a depth change alone cannot prove a stack pick', () {
+      engine.evaluate(shot([stack(0)], [3]));
+      waiting(shot([stack(5)], [3, 1]));
+      waiting(shot([stack(0, depth: 5)], [3, 1]));
+      accepted(shot([stack(11, depth: 5)], [3, 1]));
+    });
+    test('stack drift never becomes the baseline for the next real pick', () {
+      engine.evaluate(boardPick(0, stack(0)));
+      accepted(boardPick(1, stack(5)));
+      final next = boardPick(1, stack(11, depth: 5));
+      next['tray'] = [2, 1];
+      final result = engine.evaluate(next);
+      expect(result['steps'], 2);
+      expect(result['outOfSync'], isNot(true));
+    });
+    test('reopening on the accepted noisy observation keeps the checkpoint',
+        () {
+      engine.evaluate(boardPick(0, stack(0)));
+      final next = boardPick(1, stack(0, depth: 5));
+      accepted(next);
+      engine.close();
+      final restored = engine.evaluate(next);
+      expect(restored['steps'], 1);
+      expect(restored['restoredItems'], isNotNull);
+    });
+    test('triple removal wins over one lost stripe on an identical stack', () {
+      Json frame(int depth, bool taken) {
+        final side = {
+          ...tile(690, 980, 1),
+          'blind': true,
+          'rim': {'count': depth, 'dx': 1, 'confidence': 0.9}
+        };
+        return shot(
+            [side, if (!taken) tile(180, 630, 1)], taken ? after : before);
+      }
+
+      engine.evaluate(frame(6, false));
+      accepted(frame(5, true));
+    });
     test('tray clears before a matching carrot finishes sliding', () {
       engine.evaluate(shot([stack(0)], before));
       waiting(shot([stack(0)], after));
@@ -269,6 +356,16 @@ void main() {
     test('an observed stack depth keeps its movement check', () {
       mappedStart(0, measured: true);
       waiting(mappedShot(0, [1], measured: true));
+    });
+    test('a cloud map still validates the removed tile beside a noisy stack',
+        () {
+      mappedStart(1, measured: true);
+      final picked = mappedShot(5, [5], measured: true);
+      (picked['cards'] as List).removeAt(2);
+      accepted(picked);
+      final stable = mappedShot(0, [5], measured: true);
+      (stable['cards'] as List).removeAt(2);
+      accepted(stable);
     });
     test('a two-slot gap must match the direction on the verified map', () {
       mappedStart(2);

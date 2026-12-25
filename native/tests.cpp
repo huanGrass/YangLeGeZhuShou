@@ -252,6 +252,121 @@ void customPatterns() {
         check(tile_map_faces(oldData,size,newData,size-1,ids,2)==-1,"truncated input");
     }
 }
+void narrowColorFrame() {
+    constexpr int w=400,h=740;
+    std::vector<uint8_t> pixels(w*h*4,255);
+    auto rect=[&](int x,int y,int width,int height,int rgb){
+        for(int j=y;j<y+height;++j)for(int i=x;i<x+width;++i){
+            auto* p=pixels.data()+4*(j*w+i);
+            p[0]=rgb>>16;p[1]=rgb>>8;p[2]=rgb;
+        }
+    };
+    rect(0,0,w,h,0xc5fa89);
+    rect(16,580,368,6,0x7ccd24);
+    rect(16,586,368,60,0x5ba617);
+    // One plain copy of the symbol directly above the blue panel.
+    rect(162,144,37,37,0xf6ffcd);
+    rect(168,158,24,8,0x105e62);
+    // At a 40 px pitch the thin upper and lower strokes can both be
+    // darker than the orange foot. The foot is outside the icon.
+    rect(161,183,39,20,0xa5930a);
+    rect(161,203,39,20,0xa6760a);
+    rect(162,224,37,2,0xeb9000);
+    rect(163,186,34,17,0xddf5ff);
+    rect(163,203,34,17,0x93d1de);
+    rect(168,199,24,8,0x105e62);
+    auto scan=[&]{return tiles::read(pixels.data(),w,h);};
+    auto b=scan();
+    check(b.error.empty() && b.cards.size()==2 && !b.cards[0].marked &&
+          b.cards[1].marked && b.cards[1].face==b.cards[0].face &&
+          b.cards[1].x==180 && b.cards[1].y==203,
+          "center a narrow dim gold frame and match its ordinary copy");
+    rect(197,183,3,14,0x444444);
+    b=scan();
+    check(b.error.empty() && b.cards.size()==1 && !b.cards.front().marked,
+          "a clipped dim side and orange foot cannot complete a frame");
+}
+
+// The green base of a tile in the preceding row can hide half or all
+// of the top rail. The gold at the bottom is still two or three pixels wide.
+void coveredColorFrames() {
+    for(int p:{40,72,104}){
+        const int w=10*p,h=18*p,x=5*p,y=8*p;
+        std::vector<uint8_t> pixels(w*h*4,255);
+        auto rect=[&](int l,int t,int width,int height,int rgb){
+            for(int j=t;j<t+height;++j)for(int i=l;i<l+width;++i){
+                auto* pixel=pixels.data()+4*(j*w+i);
+                pixel[0]=rgb>>16;pixel[1]=rgb>>8;pixel[2]=rgb;
+            }
+        };
+        auto ink=[&](int cx,bool vertical){
+            int a=p/4,b=p/10;
+            if(vertical)std::swap(a,b);
+            rect(cx-a,y-b,2*a,2*b,0x105e62);
+        };
+        const int side=int(std::round(.923*p)),r=int(std::round(.46*p)),inner=int(.42*p);
+        auto plain=[&](bool vertical){
+            rect(x-2*p-side/2,y-side/2,side,side,0xf6ffcd);
+            ink(x-2*p,vertical);
+        };
+        auto scan=[&](const tiles::Pattern* ref=nullptr){
+            return tiles::read(pixels.data(),w,h,reinterpret_cast<const uint8_t*>(ref),
+                               ref?sizeof(*ref):0);
+        };
+        rect(0,0,w,h,0x41a78f);
+        rect(p/2,14*p,9*p,p/6,0x6b6660);
+        rect(p/2,14*p+p/6,9*p,p*4/3,0x55514d);
+        plain(false);
+        rect(x-r,y-r,2*r,r,0xe2d34e);
+        rect(x-r,y,2*r,r,0xd8a943);
+        rect(x-inner,y-inner,2*inner,inner,0xddf5ff);
+        rect(x-inner,y,2*inner,inner,0x93d1de);
+        ink(x,false);
+        const auto complete=pixels;
+        auto cover=[&](int left,int width,int color){
+            rect(left,y-p/2,width,p/9,color);
+        };
+        for(int left:{x-p/2,x}){
+            pixels=complete;
+            cover(left,p/2,0x44620b);
+            const auto b=scan();
+            check(b.error.empty() && b.cards.size()==2 && b.cards[1].marked &&
+                  std::abs(b.cards[1].x-x)<=1 && std::abs(b.cards[1].y-y)<=1 &&
+                  b.cards[0].face==b.cards[1].face && b.patterns.size()==1,
+                  "a dim upper neighbour can cover either half of a recoloring frame");
+            cover(left,p/2,0x444444);
+            check(scan().cards.size()==1,"unexplained missing top edge");
+        }
+        pixels=complete;
+        cover(x-p/2,p,0x72a313);
+        const auto b=scan();
+        check(b.cards.size()==2 && b.cards[1].marked,"green base over the entire top edge");
+        plain(true);
+        check(scan().cards.size()==1,"partial frames must not teach new icons");
+        const auto known=scan(&b.patterns.front());
+        check(known.cards.size()==2 && known.cards[1].marked && known.cards[1].face==2 &&
+              known.patterns.size()==2,"recover a symbol visible only in the saved library");
+        plain(false);
+        const auto covered=pixels;
+        // A thin, compressed lower rail stops short on the left. The two
+        // vertical rails still locate the symbol at its original centre.
+        rect(x-r,y+inner,2*r,r-inner,0x906d19);
+        rect(x-r,y+inner,p/10,r-inner,0x444444);
+        const auto shortened=scan();
+        check(shortened.cards.size()==2 && shortened.cards[1].marked &&
+              std::abs(shortened.cards[1].x-x)<=1 && shortened.cards[1].face==b.cards[0].face,
+              "recenter a shortened bottom rail using both sides");
+        pixels=covered;
+        rect(x-r,y-r,r-inner,2*r,0x444444);
+        check(scan().cards.size()==1,"a missing side cannot be explained by an upper neighbour");
+        pixels=covered;
+        rect(x-inner,y-inner,2*inner,inner,0x818f99);
+        rect(x-inner,y,2*inner,inner,0x577a89);
+        ink(x,false);
+        check(scan().cards.size()==1,"a shaded panel with a known glyph stays covered");
+    }
+}
+
 // Cover three quarters with complete ordinary tiles. All dimensions are
 // relative to a half-tile grid, including the custom, asymmetric ink.
 enum class Corner { Bolt, Green, YellowBlock, Color, Blue, LowerLip, Stacked, BlankUnderRim,
@@ -368,6 +483,8 @@ void hiddenSpecials() {
     }
 }
 int main() {
+    narrowColorFrame();
+    coveredColorFrames();
     hiddenSpecials();
     customPatterns();
     trayColors();

@@ -672,13 +672,8 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         for(auto c:b.cards)if(std::abs(c.x-x)<.70*pitch && std::abs(c.y-y)<.70*pitch)return fail("motion");
         b.cards.push_back({x,y,size,f});b.cards.back().reserve=reserve;
     }
-    if(!addSpecial(b,im,tr,top,bottom,pitch))return fail("unknown");
-    if(b.cards.empty()||b.cards.size()>110)return fail("board");
-    std::sort(b.cards.begin(),b.cards.end(),[](const Card& a,const Card& c){
-        return a.y==c.y?a.x<c.x:a.y<c.y;
-    });
-    for(auto& c:b.cards)stackInfo(im,c);
-    for(int k=0;k<3;++k)locateButton(im,tr,k,b);
+    std::vector<std::pair<int,int>> lowerRails;
+    if(!addSpecial(b,im,tr,top,bottom,pitch,lowerRails))return fail("unknown");
     // Match visible and tray icons independently first. A previously learned
     // icon can then identify a quarter when no complete copy remains in view.
     constexpr int stride=sizeof(Pattern);
@@ -692,6 +687,13 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         std::copy_n(ref,stride,icon.begin());
         if(hasDetail(icon))b.patterns.push_back(icon);
     }
+    recoverKnownFrames(b,im,top,lowerRails);
+    if(b.cards.empty()||b.cards.size()>110)return fail("board");
+    std::sort(b.cards.begin(),b.cards.end(),[](const Card& a,const Card& c){
+        return a.y==c.y?a.x<c.x:a.y<c.y;
+    });
+    for(auto& c:b.cards)stackInfo(im,c);
+    for(int k=0;k<3;++k)locateButton(im,tr,k,b);
     // Keep current full icons for display and ID mapping. If an aligned
     // bank sample exists, use it as a second observation of the same face.
     auto display=b.patterns;

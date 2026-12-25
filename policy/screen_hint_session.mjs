@@ -7,6 +7,8 @@ import {undoSingle} from './supply_undo_single.mjs';
 const same = (a,b) => a.length===b.length && a.every((f,i)=>f===b[i]);
 const tops = view => view.cards.filter(c=>!c.parents.length);
 const reserve = view => view.cards.filter(c=>c.reserve).map(c=>c.face).sort();
+const observationKey = input => JSON.stringify([input.cards,input.tray,input.items,
+    input.undoFace,input.pendingShuffle,input.rules,input.colorFaces]);
 
 function insert(tray,face) {
     const i=tray.indexOf(face);
@@ -25,14 +27,14 @@ function transfer(tray,input) {
 // against stationary board tiles so a small shift of the capture cannot
 // look like a pick. The last exposed tile may have lost its striped edge.
 function stackMotion(old,now,pitch) {
-    const motions=new Map(), pairs=[], anchors=[];
-    if(!old.some(c=>c.blind) && !now.some(c=>c.blind))return motions;
+    const motion=new Map(), drift=new Map(), pairs=[], anchors=[];
+    if(!old.some(c=>c.blind) && !now.some(c=>c.blind))return {motion,drift};
     const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<.35*pitch;
     for(const c of old){
         if(c.reserve)continue;
         const next=now.find(n=>!n.reserve && near(c,n));
         if(!next){
-            if(c.stack?.remaining>1 || c.rim?.count>1)motions.set(c,'moving');
+            if(c.stack?.remaining>1 || c.rim?.count>1)motion.set(c,'moving');
             continue;
         }
         if(next.face!==c.face)continue;
@@ -51,12 +53,20 @@ function stackMotion(old,now,pitch) {
         const direction=c.stack?.path?.[1]??(c.rim?.dx ? [c.rim.dx,0] : null);
         const along=direction ? dx*direction[0]+dy*direction[1] : Math.max(ax,ay);
         const across=direction ? Math.abs(dx*direction[1]-dy*direction[0]) : Math.min(ax,ay);
-        if(Math.max(ax,ay)<.045 && !shrunk)motions.set(c,'still');
+        if(Math.max(ax,ay)<.045 && !shrunk)motion.set(c,'still');
         else if(across<.045 && Math.abs(along-1/8)<.045 &&
-            (along>=.10 || shrunk || depth==null || left==null))motions.set(c,'advanced');
-        else motions.set(c,'moving');
+            (along>=.10 || shrunk || depth==null || left==null))motion.set(c,'advanced');
+        else {
+            motion.set(c,'moving');
+            // A short offset or one lost stripe is inconclusive. Never use
+            // it as proof of a pick, even if it is the only matching stack.
+            if(c.blind && next.blind && Math.max(ax,ay)<.075 &&
+               Math.max(Math.abs(next.x-c.x),Math.abs(next.y-c.y))<.075*pitch &&
+               (depth==null || left==null || Math.abs(depth-left)<=1))
+                drift.set(next,c);
+        }
     }
-    return motions;
+    return {motion,drift};
 }
 
 export class ManualSession extends OpeningSession {
@@ -207,13 +217,16 @@ export class HintSession {
         const previous=this.frame.view;
         const {tray}=previous;
         const now=tops(input), pitch=this.session.pitch;
-        const motion=stackMotion(tops(previous),now,pitch);
+        const {motion,drift}=stackMotion(tops(previous),now,pitch);
         const changing=[...motion.keys()].filter(c=>motion.get(c)!=='still');
         if (same(tray,input.tray)) {
             const item=input.spent?.includes('shuffle') ? 'shuffle' : null;
             // The stack and tray animations can finish in either order.
             // Never rebase the old stack centre on an intermediate frame.
             if(!item && changing.length && !(input.returned && !tray.length)){
+                // Checkpoint replay calls transition directly. An identical
+                // accepted scan can differ from its stabilized stack centres.
+                if(observationKey(input)===this.stamp)return {frame:this.frame};
                 this.awaitingMove=true;
                 return null;
             }
@@ -248,6 +261,7 @@ export class HintSession {
         if (moved) return {frame:this.project(input,null,moved),item:moved};
         if (tray.length>=7) return null;
         const matches=[], repeats=[], mapped=[];
+        const onlyDrift=changing.length>0 && changing.length===drift.size && !input.spent?.length;
         let unsettled=false;
         for (const [index,value] of previous.cards.entries()) {
             if (value.parents.length) continue;
@@ -255,6 +269,11 @@ export class HintSession {
             const item=hand.length===tray.length+1 ? transfer(hand,input) : null;
             if (!item && !same(hand,input.tray)) continue;
             const shift=motion.get(value);
+            // The tray and a vacated board position can independently prove
+            // an ordinary pick. Still require every other top to project.
+            const boardPick=onlyDrift && !item && !value.blind && !value.reserve && !shift &&
+                !now.some(n=>!n.reserve &&
+                    Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.10*pitch);
             if(input.confirmPick==null && (changing.length>1 ||
                changing.length===1 && changing[0]!==value || shift && shift!=='advanced')){
                 unsettled=true;
@@ -262,10 +281,19 @@ export class HintSession {
                     const frame=this.mappedStack(input,value,shift);
                     if(frame)mapped.push({frame,card:{index,value},item,hand});
                 }
-                continue;
+                if(!boardPick)continue;
             }
             const frame=this.project(input,value,item);
             if(!frame)continue;
+            if(boardPick){
+                // Keep the last verified stack centres and depths. Otherwise
+                // their return to normal looks like a second slide.
+                const cards=frame.view.cards.map((c,i)=>{
+                    const prior=drift.get(input.cards[frame.index[i]]);
+                    return prior ? {...c,x:prior.x,y:prior.y,stack:prior.stack,rim:prior.rim} : c;
+                });
+                frame.view={...frame.view,cards};
+            }
             const change={frame,card:{index,value},item,hand};
             // Only old checkpoints contain an explicit choice.
             if(input.confirmPick===index)return change;
@@ -292,7 +320,7 @@ export class HintSession {
     }
 
     advise(input,won=false) {
-        const stamp=JSON.stringify([input.cards,input.tray,input.items,input.undoFace,input.pendingShuffle,input.rules,input.colorFaces]);
+        const stamp=observationKey(input);
         if (stamp===this.stamp) {
             this.awaitingMove=false;
             return {...this.result,usedItem:null,recovered:0};

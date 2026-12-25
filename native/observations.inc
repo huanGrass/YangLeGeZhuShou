@@ -5,47 +5,114 @@ bool greenBolt(Color c){
 }
 bool rail(Color c){return c.r>=199&&c.g>=146&&c.b<=45;}
 // Thin gold strokes can pick up blue from neighbouring pixels after
-// downsampling. Only accept these on a separately verified complete frame.
-bool softRail(Color c){
+// downsampling. Verify the sides and blue panel independently.
+bool softRail(Color c,int pitch){
     if(c.r>=199 && c.g>=146 && c.b<=120 && c.r-c.b>=110 && c.g-c.b>=78)return true;
     // Faded gold still has considerably less blue than red and green.
-    return c.r>=172 && c.g>=132 && c.b<=158 && c.r-c.b>=70 && c.g-c.b>=52 && c.r+8>=c.g;
+    if(c.r>=172 && c.g>=132 && c.b<=158 && c.r-c.b>=70 && c.g-c.b>=52 && c.r+8>=c.g)return true;
+    // Narrow frames can blend with their dark outline. Keep the yellow
+    // hue and reject the more orange foot when locating the lower edge.
+    return pitch<=48 && c.r>=150 && c.g>=108 && c.r>=c.g && c.r-c.g<=58 &&
+           c.r-c.b>=78 && c.g-c.b>=60;
 }
+// A resampled gold stroke may be barely brighter than the outline.
+// Use these shades only when the symbol can be independently verified.
+bool mutedRail(Color c){
+    return c.r>=132 && c.g>=96 && c.r+4>=c.g && c.r-c.g<=62 &&
+           c.r-c.b>=70 && c.g-c.b>=54;
+}
+bool skyBlue(Color c){return c.r>=202 && c.r<=237 && c.g>=227 && c.b>=237;}
+enum class FrameCheck { Saturated, Soft, Known };
+struct FramePoint {int x,y;};
+bool frameRail(Color c,int p,FrameCheck check){
+    if(check==FrameCheck::Saturated)return rail(c);
+    return softRail(c,p) || (check==FrameCheck::Known && mutedRail(c));
+}
+
 // For saturated gold search from outside to avoid yellow artwork. For pale
 // frames search from inside so an orange base or the next row cannot pull
 // the sample away from the centre of the blue panel.
-int markedSampleY(const Image& im,int x,int y,int p,bool soft=false){
-    auto distanceToRail=[&](int direction){
+FramePoint markedCenter(const Image& im,int x,int y,int p,FrameCheck check){
+    const bool soft=check!=FrameCheck::Saturated;
+    auto distanceToRail=[&](int direction,bool side=false){
         int first=0,last=0;
-        const int nearEdge=p*38/100,farEdge=p*56/100;
+        const bool halfTop=check==FrameCheck::Known && !side && direction<0;
+        const int required=halfTop?6:side?10:12;
+        const int nearEdge=p*(side?34:38)/100,farEdge=p*(side?60:56)/100;
         for(int offset=0;offset<=farEdge-nearEdge;++offset){
             const int d=soft?nearEdge+offset:farEdge-offset;
             int hits=0;
             for(int u=-7;u<=7;++u){
-                const auto c=im.get(x+u*p/20,y+direction*d);
-                hits+=soft?softRail(c):rail(c);
+                const int along=u*p/20,across=direction*d;
+                const auto c=side ? im.get(x+across,y+along) : im.get(x+along,y+across);
+                hits+=frameRail(c,p,check);
             }
-            if(hits>=12){
+            if(hits>=required){
                 if(!first)first=d;
                 last=d;
             }else if(first)break;
         }
         return (first+last)*.5;
     };
-    const double above=distanceToRail(-1),below=distanceToRail(1);
+    const double below=distanceToRail(1);
+    if(check==FrameCheck::Known){
+        // The panel is square. Use its measured width to locate the
+        // centre even when no part of its top edge is visible.
+        if(!below)return {};
+        const double left=distanceToRail(-1,true),right=distanceToRail(1,true);
+        if(left+right<.84*p || left+right>1.04*p || std::abs(left-right)>.20*p)return {};
+        // The bottom run can end a few pixels early on one side.
+        if(std::abs(left-right)>1)x+=int(std::round(.5*(right-left+1)));
+        const double above=distanceToRail(-1);
+        const double height=std::abs(above+below-left-right)<.04*p ? above+below : left+right;
+        return {x,int(std::round(y+below+.5-.5*height))};
+    }
+    const double above=distanceToRail(-1);
     if(!above || !below || above+below<.84*p || above+below>1.04*p ||
-       std::abs(above-below)>.13*p)return 0;
-    return int(std::round(y+.5*(below-above+1)));
+       std::abs(above-below)>.13*p)return {};
+    return {x,int(std::round(y+.5*(below-above+1)))};
 }
-bool changeFrame(const Image& im,int x,int y,int p,bool soft=false){
+// An upper neighbour can hide either half of the top rail. Require a
+// green foot across the missing half with bright blue backing just below.
+// A single shadow, stray gold pixels or a clipped corner are insufficient.
+bool verifiedTop(const Image& im,int x,int y,int p){
+    for(int side:{-1,1}){
+        int gold=0,feet=0,blue=0;
+        for(int u=1;u<=7;++u){
+            const int sx=x+side*u*p/20;
+            bool railHit=false,sky=false;
+            int run=0,longest=0;
+            for(int d=p*52/100;d>=p*34/100;--d){
+                const auto c=im.get(sx,y-d);
+                if(d>=p*42/100 && d<=p/2+1)railHit|=frameRail(c,p,FrameCheck::Known);
+                const bool foot=c.b<50 && ((std::abs(c.r-114)<22 && std::abs(c.g-163)<25) ||
+                                          (std::abs(c.r-68)<17 && std::abs(c.g-98)<20));
+                run=foot?run+1:0;
+                longest=max(longest,run);
+                if(d<=p*40/100 && skyBlue(c))sky=true;
+            }
+            gold+=railHit;
+            if(longest>=.045*p){++feet;blue+=sky;}
+        }
+        if(gold<6 && (feet<5 || blue<2))return false;
+    }
+    return true;
+}
+
+bool changeFrame(const Image& im,int x,int y,int p,FrameCheck check=FrameCheck::Saturated){
+    const bool soft=check!=FrameCheck::Saturated;
     int sky=0,water=0;
     for(int u=-8;u<=8;u++)for(int v=-8;v<=8;v++){
         auto a=im.get(x+u*p/20,y+v*p/20);
-        if(v<0 && a.r>=202&&a.r<=237&&a.g>=227&&a.b>=237)sky++;
+        if(v<0 && skyBlue(a))sky++;
         if(v>0 && a.r>=128&&a.r<=172&&a.g>=189&&a.g<=231&&a.b>=203&&a.b<=243)water++;
     }
     if(sky<8 || water<8)return false;
     for(int edge=0;edge<4;++edge){
+        if(edge==1 && check==FrameCheck::Known){
+            if(!verifiedTop(im,x,y,p))return false;
+            continue;
+        }
         int good=0,shiny=0;
         bool startHit=false,endHit=false;
         for(int u=-7;u<=7;u++){
@@ -54,7 +121,7 @@ bool changeFrame(const Image& im,int x,int y,int p,bool soft=false){
                 int h=edge<2?u*p/20:((edge==2)?d:-d);
                 int v=edge<2?((edge==0)?d:-d):u*p/20;
                 auto a=im.get(x+h,y+v);
-                if(soft){hit|=softRail(a);continue;}
+                if(soft){hit|=frameRail(a,p,check);continue;}
                 if(rail(a) || (edge==1&&a.r>=55&&a.r<=160&&a.g>=79&&a.g<=179&&a.b<=46))hit=true;
                 if(a.r>=204&&a.g>=191&&a.b<=149)lightEdge=true;
             }
@@ -100,7 +167,8 @@ int boltTimer(const Image& im,int x,int y,int p){
     if(rows>=3)base+=spent;
     return base<145?-1:(rows*4+20)/41;
 }
-bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
+bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
+                std::vector<std::pair<int,int>>& lowerRails){
     auto add=[&](int x,int y,bool marked,int timer,int sampleY){
         if(x<p*.44 || x>im.w-p*.44 || y<top || y>bottom)return true;
         auto inPlace=[&](const Card& c){return std::abs(x-c.x)<.48*p&&std::abs(y-c.y)<.48*p;};
@@ -119,14 +187,20 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
     // frame from ordinary yellow artwork. Adjacent rows can hide its foot.
     std::vector<std::pair<int,int>> partialFrames,softFrames;
     for(int y=top;y<bottom;++y){
-        int start=0,softStart=0;
+        int start=0,softStart=0,baseStart=0;
         for(int x=0;x<im.w;++x){
             const auto c=im.get(x,y);
-            if(!softRail(c)){
+            if(!softRail(c,p)){
                 const int span=x-softStart;
                 if(span>=.74*p && span<1.07*p && start>softStart)
                     softFrames.emplace_back((x+softStart)/2,y+int(std::round(.46*p)));
                 softStart=x+1;
+                if(!mutedRail(c)){
+                    const int width=x-baseStart;
+                    if(width>=.74*p && width<1.07*p)
+                        lowerRails.emplace_back((x+baseStart)/2,y-int(std::round(.46*p)));
+                    baseStart=x+1;
+                }
             }
             if(rail(c))continue;
             int length=x-start;
@@ -135,7 +209,7 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
                 for(double shift:{-.54,-.45,.45}){
                     int cy=y+int(std::round(shift*p));
                     if(!changeFrame(im,cx,cy,p))continue;
-                    const int sampleY=markedSampleY(im,cx,cy,p);
+                    const int sampleY=markedCenter(im,cx,cy,p,FrameCheck::Saturated).y;
                     if(!sampleY)partialFrames.emplace_back(cx,cy);
                     else if(!add(cx,cy,true,0,sampleY))return false;
                 }
@@ -149,8 +223,8 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
     // Never replace a card already found by the standard detector.
     for(const auto& candidate:softFrames){
         const int x=candidate.first;
-        const int cy=markedSampleY(im,x,candidate.second,p,true);
-        if(!cy || cy>bottom || !changeFrame(im,x,cy,p,true))continue;
+        const int cy=markedCenter(im,x,candidate.second,p,FrameCheck::Soft).y;
+        if(!cy || cy>bottom || !changeFrame(im,x,cy,p,FrameCheck::Soft))continue;
         if(std::any_of(b.cards.begin(),b.cards.end(),[&](const Card& c){
             return std::abs(x-c.x)<.48*p && std::abs(cy-c.y)<.48*p;
         }))continue;
@@ -167,6 +241,46 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p){
         if(timer>=0&&!add(x,y,false,timer,y))return false;
     }
     return true;
+}
+
+// Rounding the thin rim can move the artwork one pixel off centre. If
+// the centre misses, require agreement from at least two nearby samples.
+// A competing match at any tested offset makes the symbol ambiguous.
+int knownMarkedFace(const Board& b,const Image& im,int x,int y){
+    int face=0,hits=0;
+    for(auto [dx,dy]:{FramePoint{0,0},{-1,0},{1,0},{0,-1},{0,1}}){
+        const auto icon=sampleMarked(im,x+dx,y+dy,b.pitch);
+        if(!hasDetail(icon))return 0;
+        for(int i=0;i<int(b.patterns.size());++i){
+            if(distance(b.patterns[i].data(),icon.data())>=sameLimit)continue;
+            if(face && face!=i+1)return 0;
+            face=i+1;
+            ++hits;
+        }
+        if(!dx && !dy && face)return face;
+    }
+    return hits>=2?face:0;
+}
+
+// Recover only after full faces and saved templates have been aligned.
+// Never move a verified tile, promote a covered neighbour or learn a new
+// symbol from a partial frame.
+void recoverKnownFrames(Board& b,const Image& im,int top,const std::vector<std::pair<int,int>>& lowerRails){
+    const int p=b.pitch;
+    for(const auto& candidate:lowerRails){
+        const auto center=markedCenter(im,candidate.first,candidate.second,p,FrameCheck::Known);
+        const int x=center.x,cy=center.y;
+        if(x<p/2 || x>im.w-p/2)continue;
+        if(cy<top || (b.trayY-cy<.155*b.trayWidth && std::abs(x-im.w/2)<.16*b.trayWidth))continue;
+        if(std::any_of(b.cards.begin(),b.cards.end(),[&](const Card& c){
+            return std::abs(x-c.x)<.85*p && std::abs(cy-c.y)<.85*p;
+        }))continue;
+        if(!changeFrame(im,x,cy,p,FrameCheck::Known))continue;
+        const int face=knownMarkedFace(b,im,x,cy);
+        if(!face)continue;
+        b.cards.push_back({x,cy,p,face});
+        b.cards.back().marked=true;
+    }
 }
 
 struct Strip {double center;bool bolt;};
