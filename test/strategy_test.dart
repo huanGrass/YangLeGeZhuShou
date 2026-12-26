@@ -999,6 +999,48 @@ globalThis.advise=message=>{
         isNull);
   }, skip: skip);
 
+  test('ranked alternatives obey the same seventh-slot rule as the best pick',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {ScreenSession} from './screen_session.mjs';
+globalThis.advise=message=>{
+    const {tray,revive,collected}=JSON.parse(message);
+    const s=new ScreenSession({},80,{items:{revive},maxFace:17});
+    const cards=[11,2,7,17,17,17].map((face,i)=>({
+        face,x:80*i,y:200,parents:[],reserve:i===5,gold:i===4?0:2
+    }));
+    // A search can score a losing move even if the chosen move is safe.
+    s.policy={decide(v,report){
+        v.collected=collected;
+        report([10,8,-40,6,5,4],'beam');
+        return v.cards[0].id;
+    }};
+    const scores=[];
+    const index=s.decide({cards,tray},scores,[1,0,2,3,4,5]);
+    return JSON.stringify({index,scores});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    List scores({bool revive = false, int collected = 0, int count = 6}) {
+      final r = runtime.evaluate({
+        'tray': [2, 2, 11, 11, 10, 12].take(count).toList(),
+        'revive': revive,
+        'collected': collected,
+      });
+      expect(r['index'], 0);
+      return r['scores'];
+    }
+
+    expect(scores(), [8, 10, null, null, null, null]);
+    expect(scores(collected: 9), [8, 10, null, 6, null, null]);
+    expect(scores(collected: 10), [8, 10, null, null, null, null]);
+    expect(scores(revive: true), [8, 10, -40, 6, 5, 4]);
+    expect(scores(count: 5), [8, 10, -40, 6, 5, 4]);
+  }, skip: skip);
+
   test('a failed template probe stops before filling the seventh slot', () {
     final runtime = PolicyRuntime({
       ...sources,
@@ -1042,6 +1084,140 @@ globalThis.advise=message=>{
     expect(miss['next'], isNull);
     expect(run('ordinary', [3, 1])['next'], 3);
     expect(run('color', [3, 1])['index'], isNull);
+  }, skip: skip);
+
+  test('surface depth uses positions and confirmed picks, independent of faces',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {surfacePressure} from './screen_pressure.mjs';
+globalThis.advise=message=>{
+    const {offset,face,dug}=JSON.parse(message);
+    const site=c=>offset+c.x+512*c.y;
+    const cards=[{x:0,y:0,face},{x:8,y:0,face},{x:4,y:4,face},
+        {blind:true,stack:{remaining:1}},{blind:true,rim:{count:10}},
+        {reserve:true},{blind:true}];
+    const picks=dug?[site(cards[0]),site(cards[2])]:[];
+    return JSON.stringify({scores:surfacePressure(cards,site,picks)});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    List scores(int offset, int face, bool dug) => runtime
+        .evaluate({'offset': offset, 'face': face, 'dug': dug})['scores'];
+    final initial = scores(65568, 1, false);
+    expect(initial, scores(70000, 17, false));
+    expect(initial.take(3), everyElement(inInclusiveRange(0, 48)));
+    expect(initial.skip(3), [0, closeTo(11.4, 1e-6), 0, 8]);
+    expect(scores(65568, 1, true), isNot(equals(initial)));
+    expect(scores(65568, 1, false), initial);
+  }, skip: skip);
+
+  test('all three opening policies preserve the visible blockers and scores',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+globalThis.advise=message=>{
+    const view=JSON.parse(message);
+    const s=new PlayHint(view).session;
+    s.rules=view.rules;
+    const index=s.decide(view,[]);
+    const {v}=s.observation,m=s.base.memory;
+    const first=m.pressure(v);
+    const score=first[0];
+    first[0]=-1;
+    return JSON.stringify({estimated:s.estimateDepth,index,
+        fresh:m.pressure(v)[0]===score,ready:v.cards.map(c=>c.ready)});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    for (final mode in ['ordinary', 'color', 'gold']) {
+      final result = runtime.evaluate({
+        ...view([...exposed, ...covered], []),
+        'rules': mode,
+      });
+      expect(result['estimated'], true, reason: mode);
+      expect(result['fresh'], true, reason: mode);
+      expect(result['index'], inInclusiveRange(0, exposed.length - 1));
+      expect(result['ready'], [
+        for (final _ in exposed) true,
+        for (final _ in covered) false,
+      ]);
+    }
+  }, skip: skip);
+
+  test('a projected transfer costs one item and cannot fill the seventh slot',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {beamSearch} from './supply_beam.mjs';
+import {prepareShape} from './gold_open_play.mjs';
+import {prepareWork,SupplyPolicy} from './supply_policy.mjs';
+globalThis.advise=message=>{
+    const {clear}=JSON.parse(message);
+    const tray=clear?[1,1,2,3,4,5]:[1,2,3,4,5,6];
+    const cards=[clear?1:7,8].map((face,i)=>({x:i,y:0,id:i+1,face,ready:true,parents:[]}));
+    const v={cards,tray,items:{move_out:1},active:24};
+    const shape=prepareWork(prepareShape({sequence:[[0,0,1],[1,0,1]],blockers:[[],[]]}));
+    const opts={width:8,steps:2,cost:0,debt:0,load:0,discount:1};
+    const search=options=>beamSearch(v,[[0],[1]],[40,40],options);
+    let score;
+    const normal=search(opts);
+    search({...opts,transferCost:48,report:value=>score=value});
+    const policy=new SupplyPolicy(shape,{...opts,transfer:{at:132,cost:48}});
+    policy.memory.pressure=()=>[40,40];
+    return JSON.stringify({score,normal,action:policy.decide(v)});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({'clear': false}),
+        {'score': 32, 'normal': -1, 'action': 'move_out'});
+    expect(runtime.evaluate({'clear': true})['action'], 1);
+  }, skip: skip);
+
+  test('full layout compares exits without changing the verified tray routes',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {compareExits} from './supply_escape.mjs';
+import {prepareShape,ShapeMemory} from './gold_open_play.mjs';
+import {prepareWork} from './supply_policy.mjs';
+import {protect} from './tray_routes.mjs';
+globalThis.advise=message=>{
+    const {limit,undo,revive,shuffle,paid}=JSON.parse(message);
+    const sequence=Array.from({length:23},(_,i)=>[i,0,1]);
+    const blockers=sequence.map((_,i)=>i<6?[]:[i<9?i-6:i-3]);
+    const memory=new ShapeMemory(prepareWork(prepareShape({sequence,blockers})));
+    const cards=[6,8,8,2,7,2].map((face,x)=>({id:x+1,x,y:0,ready:true,face,parents:[]}));
+    const v={tray:[1,1,2,3],active:27,cards,items:{revive,shuffle},lastUndo:undo};
+    memory.sync(v);
+    memory.paid=!!paid;
+    const scores=[10,6,5,4,3,2];
+    const result=protect(v,memory,1,scores);
+    if(limit)result.routes=new Map([[1,0],[3,1]]);
+    const state=()=>JSON.stringify([v,Array.from(memory.live),[...memory.slots],scores]);
+    const before=state();
+    compareExits(v,memory,result,scores);
+    return JSON.stringify({id:result.action,same:before===state()});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    for (int i = 0; i < 2; i++) {
+      expect(runtime.evaluate({}), {'id': 3, 'same': true});
+    }
+    for (final guard in ['limit', 'revive', 'shuffle']) {
+      expect(runtime.evaluate({guard: true}), {'id': 1, 'same': true});
+    }
+    expect(runtime.evaluate({'undo': 3})['id'], isNot(3));
+    expect(runtime.evaluate({'paid': true})['same'], true);
   }, skip: skip);
 
   test('matching reserve and board leaves keep their own scores', () {
@@ -1096,6 +1272,507 @@ globalThis.advise=msg=>{
     for (final key in ['route', 'shown', 'shuffle', 'six']) {
       expect(runtime.evaluate({key: true}), {'action': 1});
     }
+  });
+
+  test('matched review is independent of local symbol numbers', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {review} from './template_review.mjs';
+const run=globalThis.templatePick;
+globalThis.advise=()=>{
+    const slots=Array.from({length:45},(_,i)=>[80*(i%10),0,true,
+        Array.from({length:Math.floor(i/10)},(_,j)=>i%10+10*j)]);
+    function choices(rename){
+        const tile=(i,f)=>({slot:i,x:slots[i][0],y:0,face:rename(f),
+            parents:[],blind:true,reserve:false});
+        const cards=[2,1,7,8,9,10,1,3,5,8].map((f,i)=>tile(i,f));
+        const view={pitch:80,cards,tray:[],items:{}};
+        const s=new PlayHint(view,{round:new TemplateRound(slots,80)}).session;
+        s.rules='ordinary';
+        for(let i=0;i<2;i++){
+            s.observe(view);
+            s.commit({index:i,value:cards[i]});
+            view.tray.push(cards[i].face);
+            cards[i]=tile(i+10,5+i);
+        }
+        const {v}=s.observe(view);
+        if(!s.mappedOrdinary)throw Error('template lost');
+        return v.cards.map(c=>review(s,v,c.id));
+    }
+    let calls=0;
+    globalThis.templatePick=(map,data)=>{
+        const result=run(map,data);
+        ++calls;
+        if(result<0 || !(new Int32Array(data)[64+result]&1024))
+            throw Error('not selectable '+result);
+        return result;
+    };
+    const first=choices(x=>x);
+    const second=choices(x=>1+(7*x+5)%16);
+    return JSON.stringify({calls,first,second});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final result = runtime.evaluate({});
+    expect(result['calls'], 20);
+    expect(result['first'], result['second']);
+    // At least one of these suggested starting moves should be improved.
+    expect(result['first'], isNot(equals([11, 12, 3, 4, 5, 6, 7, 8, 9, 10])));
+  }, skip: skip);
+
+  test('matched review compares late chains on a full board over 64 slots', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {review} from './template_review.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=()=>{
+    const slots=Array.from({length:75},(_,i)=>[80*(i%15),80,true,
+        Array.from({length:Math.floor(i/15)},(_,k)=>i%15+k*15)]);
+    let calls=0;
+    globalThis.templatePick=(map,data)=>{
+        const a=new Int32Array(data);
+        if(a[4]!==0||a[5]!==4||a[1]!==75||new Int32Array(map)[0]!==75)
+            throw Error('invalid late position');
+        const before=a.slice();
+        const chosen=native(map,data);
+        if(chosen<0||!(a[64+chosen]&1024)||!a.every((v,i)=>v===before[i]))
+            throw Error('invalid choice or changed input');
+        ++calls;
+        return chosen;
+    };
+    function play(rename){
+        const tile=(slot,f)=>({slot,x:slots[slot][0],y:80,blind:true,
+            reserve:false,parents:[],face:rename(f)});
+        const cards=[1,2,3,4,1,2,3,4,5,6,7,8,9,10,11].map((f,i)=>tile(i,f));
+        const view={pitch:80,cards,tray:[],items:{}};
+        const s=new PlayHint(view,{round:new TemplateRound(slots,80)}).session;
+        s.rules='ordinary';
+        for(let i=0;i<4;i++){
+            s.observe(view);
+            s.commit({index:i,value:cards[i]});
+            view.tray.push(cards[i].face);
+            cards[i]=tile(i+15,i+1);
+        }
+        const {v}=s.observe(view);
+        if(!s.mappedOrdinary)throw Error('lost layout');
+        return [0,1,3,6,0].map(i=>{
+            const id=v.cards[i].id;
+            const pick=review(s,v,id);
+            if(review(s,v,id)!==pick)throw Error('unstable choice');
+            return pick;
+        });
+    }
+    const plain=play(f=>f), renamed=play(f=>1+(7*f+5)%16);
+    return JSON.stringify({plain,renamed,calls});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final result = runtime.evaluate({});
+    expect(result['calls'], 10);
+    expect(result['renamed'], result['plain']);
+    final picks = result['plain'] as List;
+    expect(picks.first, picks.last);
+  }, skip: skip);
+
+  test('matched review remembers a covered face only until shuffle', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {review} from './template_review.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=()=>{
+    const slots=[];
+    function add(x,blind){
+        const above=slots.flatMap(([u],j)=>Math.abs(x-u)<80?[j]:[]);
+        slots.push([x,80,blind,above]);
+    }
+    for(let i=0;i<15;i++)add(80+80*i,false);
+    add(40,true);
+    add(80,false);
+    while(slots.length<45)add(160+80*((slots.length-17)%14),true);
+    const tile=(slot,face,parents=[])=>({slot,x:slots[slot][0],y:80,
+        blind:slots[slot][2],reserve:false,parents,face});
+    const cards=Array.from({length:15},(_,i)=>tile(i,i+1));
+    const view={cards,pitch:80,tray:[],items:{undo:1,shuffle:1}};
+    const s=new PlayHint(view,{round:new TemplateRound(slots,80)}).session;
+    s.rules='ordinary';
+    s.observe(view);
+    s.commit({index:0,value:cards[0]});
+    view.tray=[1];
+    cards[0]=tile(15,7);
+    cards.push(tile(16,13,[0]));
+    s.observe(view);
+    s.commit(null,'undo');
+    cards.pop();
+    cards[0]=tile(0,1);
+    view.tray=[];
+    const seen=[];
+    globalThis.templatePick=(map,data)=>{
+        const word=new Int32Array(data)[64+16];
+        if(word&1024)throw Error('covered tile made selectable');
+        seen.push(word&31);
+        const answer=native(map,data);
+        if(answer===16)throw Error('clicked a memory');
+        return answer;
+    };
+    function read(){
+        const {v}=s.observe(view);
+        if(!s.mappedOrdinary)throw Error('lost layout');
+        review(s,v,v.cards[1].id);
+    }
+    read();
+    s.commit(null,'shuffle');
+    read();
+    return JSON.stringify({seen});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({})['seen'], [13, 0]);
+  }, skip: skip);
+
+  test('matched review keeps the reserve column after a pick and undo', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=message=>{
+    const {offset}=JSON.parse(message);
+    const layout=Array.from({length:45},(_,i)=>[80*(i%15),80,true,
+        i<15?[]:i<30?[i-15]:[i-30,i-15]]);
+    const round=new TemplateRound(layout,80);
+    const tile=(slot,face)=>({slot,x:layout[slot][0],y:80,face,
+        parents:[],blind:true,reserve:false});
+    const cards=Array.from({length:15},(_,i)=>tile(i,i+1));
+    const view={cards,pitch:80,tray:[],items:{move_out:1,undo:1}};
+    const s=new PlayHint(view,{round}).session;
+    s.rules='ordinary';
+    for(let i=0;i<3;i++){
+        s.observe(view);
+        s.commit({index:i,value:cards[i]});
+        view.tray.push(cards[i].face);
+        cards[i]=tile(i+15,i+8);
+    }
+    s.observe(view);
+    s.commit(null,'move_out');
+    cards.push(...view.tray.map((face,i)=>({face,x:80*(offset+i),y:800,
+        parents:[],blind:false,reserve:true})));
+    view.tray=[];
+    const states=[],picks=[];
+    globalThis.templatePick=(map,state)=>{
+        const a=new Int32Array(state);
+        // Only the 15 visible tops are known on the board.
+        states.push([a[1],a[7],a[8],...a.slice(54,57),
+            a.slice(64,64+45).filter(x=>x&31).length]);
+        const before=Array.from(a);
+        const result=native(map,state);
+        if(!a.every((x,i)=>x===before[i]))throw Error('modified view');
+        picks.push(result);
+        return result;
+    };
+    const read=()=>{
+        const a=s.decide(view,[]);
+        if(!s.mappedOrdinary||!cards[a])throw Error('missing mapped pick');
+        s.pending=null;
+        return a;
+    };
+    const first=read();
+    if(first!==read())throw Error('unstable');
+    const mid=cards[16];
+    s.commit({index:16,value:mid});
+    cards.splice(16,1);
+    view.tray=[mid.face];
+    read();
+    s.commit(null,'undo');
+    cards.splice(16,0,mid);
+    view.tray=[];
+    const restored=read();
+    return JSON.stringify({states,picks,restored});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final result = runtime.evaluate({'offset': 4});
+    expect(result, runtime.evaluate({'offset': 0}));
+    expect(result['states'], [
+      [45, -1, -1, 1, 1, 1, 15],
+      [45, 322, -1, 1, 0, 1, 15],
+      [45, -1, 322, 1, 1, 1, 15],
+    ]);
+    expect(result['restored'], isNot(16));
+    expect(result['picks'], everyElement(greaterThanOrEqualTo(0)));
+  }, skip: skip);
+
+  test('matched review keeps the full structure across a lightning reward', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {review} from './template_review.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=message=>{
+    const {timer}=JSON.parse(message);
+    const layout=[];
+    const add=x=>{
+        const above=layout.flatMap(([u],j)=>u===80*x?[j]:[]);
+        layout.push([80*x,80,true,above]);
+    };
+    for(let i=0;i<9;i++)add(0);
+    for(let i=1;i<=6;i++)add(i);
+    add(6); // The last filler uncovers the tenth bolt.
+    for(let i=0;i<59;i++)add(7+i%15);
+    const round=new TemplateRound(layout,80);
+    const tile=(slot,face,gold=0)=>({slot,face,gold,x:layout[slot][0],y:80,
+        parents:[],blind:true,reserve:false});
+    const surface=Array.from({length:15},(_,i)=>tile(i+16,i+1));
+    const fillers=Array.from({length:6},(_,i)=>tile(i+9,i+1));
+    const items=timer?{undo:1,shuffle:1}:{};
+    const view={cards:[tile(0,17,4),...fillers,...surface],tray:[],pitch:80,items};
+    const game=new PlayHint(view,{round,original:{cloud:{mode:'gold'}}});
+    let s=game.session;
+    s.rules='gold';
+    for(let i=0;i<15;i++){
+        s.observe(view);
+        const pick=view.cards.shift();
+        s.commit({index:0,value:pick});
+        view.tray=i<9?Array((i+1)%3).fill(17):[...view.tray,pick.face];
+        if(i<8)view.cards.unshift(tile(i+1,17,4));
+    }
+    view.cards.unshift(tile(15,17,timer));
+    const calls=[];
+    globalThis.templatePick=(map,state)=>{
+        const a=new Int32Array(state);
+        calls.push([new Int32Array(map)[0],a[0],a[1],a[3],a[57],a[64+15]>>12]);
+        return native(map,state);
+    };
+    const index=s.decide(view,[]);
+    if(!s.complete||s.collected!==9)throw Error('missing matched history');
+    if(!timer)return JSON.stringify({index});
+    const after={cards:surface,tray:[],pitch:80,items};
+    game.frame={view};
+    if(index!==0||!game.afterBonus(after))throw Error('reward');
+    s=game.session;
+    s.rules='gold';
+    const next=s.decide(after,[]);
+    if(!s.remaining?.template||!after.cards[next])throw Error('missing paid template');
+    const events=[];
+    globalThis.templatePick=(map,state)=>{
+        const a=new Int32Array(state);
+        events.push([a[7],a[8],a[64+16]&31,a[64+31]&31]);
+        return native(map,state);
+    };
+    // The replacement shares screen coordinates with the removed card.
+    // A shuffle changes that replacement, then undo restores the first one.
+    s.commit({index:0,value:surface[0]});
+    const cards=[tile(31,11),...surface.slice(1)];
+    const update=tray=>{
+        const {v}=s.observe({...after,tray,cards});
+        review(s,v,v.cards[1].id);
+    };
+    update([1]);
+    s.commit(null,'shuffle');
+    [cards[0].face,cards[1].face]=[cards[1].face,cards[0].face];
+    update([1]);
+    s.commit(null,'undo');
+    cards[0]=surface[0];
+    update([]);
+    return JSON.stringify({index,calls,cleared:s.cleared,bolts:s.totals[17],
+        groups:s.totals.slice(1,7),events});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({'timer': 0})['index'], isNull);
+    expect(runtime.evaluate({'timer': 2}), {
+      'index': 0,
+      'calls': [
+        [75, 2, 66, 0, 9, 2],
+        [75, 2, 45, 1, 10, 0],
+      ],
+      'cleared': 30,
+      'bolts': 12,
+      'groups': [3, 3, 3, 3, 3, 3],
+      'events': [
+        [16, -1, 0, 11],
+        [16, -1, 0, 2],
+        [-1, 16, 1, 0],
+      ],
+    });
+  }, skip: skip);
+
+  test(
+      'matched review updates faces and remembers rotating kinds after a clear',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {WorldPlan} from './screen_world.mjs';
+import {review} from './template_review.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=()=>{
+    const layout=[];
+    for(const width of [15,8]){
+        const start=layout.length;
+        for(let i=0;i<3*width;i++){
+            const above=[];
+            for(let j=i%width;j<i;j+=width)above.push(start+j);
+            layout.push([80*(i%width),start?240:80,false,above]);
+        }
+    }
+    const round=new TemplateRound(layout,80);
+    const colors=Array.from({length:24},(_,i)=>45+i);
+    const history={round,original:{world:{colors},cloud:{mode:'color'}}};
+    const tile=(slot,face)=>({slot,x:layout[slot][0],y:layout[slot][1],
+        face,parents:[],marked:slot>=45,blind:false,reserve:false});
+    const cards=Array.from({length:15},(_,i)=>tile(i,i<3?1:i-1));
+    cards.push(...[16,1,2,3,4,5,6,7].map((f,i)=>tile(45+i,f)));
+    const view={cards,tray:[],pitch:80,items:{move_out:1,revive:1}};
+    const s=new PlayHint(view,history).session;
+    s.rules='color';
+    s.world=new WorldPlan(view,history,round);
+    s.world.colors.setFaces([]);
+    for(let i=0;i<3;i++){
+        s.observe(view);
+        s.commit({index:i,value:cards[i]});
+        view.tray=i===2?[]:Array(i+1).fill(1);
+        cards[i]=tile(15+i,[14,15,2][i]);
+    }
+    cards[15]=tile(45,1);
+    const {v}=s.observe(view);
+    if(!s.mappedColor)throw Error('expected full color template');
+    let result;
+    globalThis.templatePick=(map,state)=>{
+        const a=new Int32Array(state);
+        const faces=a.slice(64,64+69).map(x=>x&31);
+        result=[a[0],a[1],a[19],!!(a[58]&(1<<16)),faces[45],
+            faces.includes(16),faces.slice(53).some(Boolean),native(map,state)>=0];
+        return -1;
+    };
+    review(s,v,v.cards[0].id);
+    return JSON.stringify({result});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({})['result'],
+        [1, 66, 3, true, 1, false, false, true]);
+  }, skip: skip);
+
+  test('matched review starts on the full opening of a large daily board', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {review} from './template_review.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=()=>{
+    const slots=Array.from({length:240},(_,i)=>[80*(i%15),0,true,
+        Array.from({length:Math.floor(i/15)},(_,j)=>i%15+15*j)]);
+    const cards=Array.from({length:15},(_,i)=>({slot:i,x:slots[i][0],y:0,
+        face:1+i,parents:[],blind:true,reserve:false}));
+    const view={cards,pitch:80,tray:[],items:{revive:1,move_out:1,undo:1,shuffle:1}};
+    const s=new PlayHint(view,{round:new TemplateRound(slots,80)}).session;
+    s.rules='ordinary';
+    const {v}=s.observe(view);
+    if(!s.mappedOrdinary)throw Error('expected daily layout');
+    const calls=[];
+    globalThis.templatePick=(map,state)=>{
+        const a=new Int32Array(state),slots=a.slice(64,64+240);
+        const pick=native(map,state);
+        calls.push([a[1],slots.filter(x=>x&256).length,
+            slots.filter(x=>x&31).length,!!(slots[pick]&1024)]);
+        return pick;
+    };
+    const first=review(s,v,v.cards[0].id);
+    if(first!==review(s,v,v.cards[0].id))throw Error('unstable');
+    return JSON.stringify({calls});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    expect(runtime.evaluate({})['calls'], [
+      [240, 240, 15, true],
+    ]);
+  }, skip: skip);
+
+  test('full color layout tracks symbols confined to rotating positions', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+import {WorldPlan} from './screen_world.mjs';
+globalThis.advise=message=>{
+    const {regular,marked}=JSON.parse(message);
+    const layout=[];
+    // Three layers at each position. Only the top layer is observed.
+    for(const width of [15,8]){
+        const start=layout.length;
+        for(let i=0;i<3*width;i++){
+            const above=[];
+            for(let j=i%width;j<i;j+=width)above.push(start+j);
+            layout.push([80*(i%width),start?240:80,false,above]);
+        }
+    }
+    const round=new TemplateRound(layout,80);
+    const colors=Array.from({length:24},(_,i)=>45+i);
+    const history={round,original:{world:{colors},cloud:{mode:'color'}}};
+    const card=(slot,face)=>({slot,x:layout[slot][0],y:layout[slot][1],
+        face,parents:[],marked:slot>=45,blind:false,reserve:false});
+    const cards=regular.map((f,i)=>card(i,f)).concat(marked.map((f,i)=>card(45+i,f)));
+    const view={cards,tray:[],pitch:80,items:{undo:1}};
+    const s=new PlayHint(view,history).session;
+    s.rules='auto';
+    s.world=new WorldPlan(view,history,round);
+    const read=()=>{
+        s.observe(view);
+        if(!s.mappedColor)throw Error('expected full color template');
+        return cards.filter((_,i)=>s.base.options.rotation?.[i]).map(c=>c.slot);
+    };
+    const first=read();
+    const pick=cards[15];
+    s.commit({index:15,value:pick});
+    cards[15]=card(53,marked[2]===marked[0]?marked[3]:marked[1]);
+    view.tray=[pick.face];
+    const held=read();
+    s.commit(null,'undo');
+    cards[15]={...pick,marked:false};
+    view.tray=[];
+    const restored=read();
+    return JSON.stringify({first,held,restored});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final regular = List.generate(15, (i) => i + 1);
+    Json check(List<int> symbols, List<int> marked) =>
+        runtime.evaluate({'regular': symbols, 'marked': marked});
+    expect(check(regular, [16, 16, 2, 3, 4, 5, 6, 7]), {
+      'first': [45, 46],
+      'held': [],
+      'restored': [46],
+    });
+    expect(check([...regular.take(14), 1], [16, 16, 2, 3, 4, 5, 6, 7])['first'],
+        isEmpty);
+    expect(check(regular, [16, 16, 16, 3, 4, 5, 6, 7])['first'], isEmpty);
+    expect(check([...regular.skip(1), 16], [1, 3, 4, 5, 6, 7, 8, 9])['first'],
+        [45]);
   });
 
   test('a color probe uses the rotating pool only until the next clear', () {

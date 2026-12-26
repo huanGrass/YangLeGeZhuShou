@@ -55,7 +55,10 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     const bits=wide?Array.from({length:n},(_,i)=>i<96?0n:1n<<BigInt(i-96)):null;
     const Index=n>256?Uint16Array:Uint8Array;
     const width=opt.width??10, horizon=opt.steps??8;
-    const cap=7+(opt.extra??0);
+    // A transfer can park three tiles. This optimistic continuation is
+    // only for comparing routes. No reserve layout is committed here.
+    const transfer=opt.transferCost;
+    const cap=7+(transfer ? 3 : (opt.extra??0));
     const m0=new Int32Array(n), m1=m0.slice(), m2=m0.slice(), ready=[];
     const f=cards.map(c=>c.face);
     const next=Array.from({length:n},()=>[]);
@@ -83,7 +86,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     }
     function make() {
         return {a:0,b:0,c:0, one:0,two:0, singles:0,pairs:0, stock:new Uint8Array(18),
-                load:0,first:-1,reward:0,score:0,list:new Index(n),length:0,rest:0n,
+                load:0,parked:false,first:-1,reward:0,score:0,list:new Index(n),length:0,rest:0n,
                 t1:0,t2:0,t3:0,t4:0,collected:0};
     }
     let beam=Array.from({length:width},make), out=Array.from({length:width},make);
@@ -195,7 +198,10 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 // and there must be room to take the first one safely.
                 if(safety && load>=4 && !(two&singles) && (load>=cap-1 || !(one&pairs)))
                     gain-=safety*(load-3);
-                const reward=s.reward+(gain+opportunity)*discount;
+                // Charge once when a route would first need the item.
+                // Subsequent triples may bring the load below seven again.
+                const park=!!transfer && !s.parked && load>=7 && !payout;
+                const reward=s.reward+(gain+opportunity-(park?transfer:0))*discount;
                 let score=reward-penalty*debt*debt-cost*load;
                 if(bonuses) {
                     if(fallback && debt>=2) {
@@ -235,6 +241,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 // different deadlines and different progress towards ten.
                 while(pos<count && (out[pos].a!==a || out[pos].b!==b || out[pos].c!==c ||
                                     (wide && out[pos].rest!==rest) ||
+                                    (transfer && out[pos].parked!==(s.parked||park)) ||
                                     (clock && (out[pos].collected!==s.collected+collect ||
                                         out[pos].t1!==(s.t2&~timer) || out[pos].t2!==(s.t3&~timer) ||
                                         out[pos].t3!==(s.t4&~timer) || out[pos].t4!==start)))) pos++;
@@ -257,6 +264,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 }
                 if(opened)x.stock.set(stock);
                 else {x.stock.set(s.stock);x.stock[k]=available;}
+                x.parked=s.parked||park;
                 x.load=load;x.score=score;x.reward=reward;x.first=first;
                 x.list.set(s.list); x.list[j]=s.list[s.length-1]; x.length=s.length-1;
                 for(let r=0;r<opened;r++) x.list[x.length++]=added[r];

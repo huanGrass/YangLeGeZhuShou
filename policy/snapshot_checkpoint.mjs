@@ -21,18 +21,35 @@ function compatible(last,input) {
     return !isOpening(input) && shared>=3 && shared>=old.length-1;
 }
 
-// A move-out can cover the entire reserve left by revival while the app
+// Either transfer can cover the entire reserve left by the other while the app
 // is closed. transition() must already have proved the tray transfer with
-// all three new faces and no pick. Require a bijection on the main board.
-function coveredRevival(last,input,items,change) {
-    if(change.item!=='move_out' || change.card || items?.move_out!==true ||
-       items.revive!==false || !tops(last).some(c=>c.reserve))return false;
+// all three new faces. Require a bijection on the surviving main board.
+function coveredReserve(last,input,items,change) {
+    const other=change.item==='move_out' ? 'revive' : 'move_out';
+    if(!['move_out','revive'].includes(change.item) ||
+       items?.[change.item]!==true || items[other]!==false ||
+       !tops(last).some(c=>c.reserve))return false;
     const board=view=>tops(view).filter(c=>!c.reserve);
     const old=board(last),left=new Set(board(input));
+    const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<.10*last.pitch;
+    // The revival dialog may hide the seventh pick. Only allow a single
+    // disappearance or the unique forward slide verified by transition().
+    const pick=change.card?.value;
+    if(pick){
+        if(change.item!=='revive' || last.tray.length!==6 || pick.reserve)return false;
+        const candidates=old.filter(c=>c.face===pick.face && near(c,pick));
+        if(candidates.length!==1)return false;
+        old.splice(old.indexOf(candidates[0]),1);
+        if(change.slide){
+            const moved=[...left].filter(c=>c.blind && c.face===pick.face &&
+                Math.max(Math.abs(c.x-pick.x),Math.abs(c.y-pick.y))<.20*last.pitch);
+            if(moved.length!==1)return false;
+            left.delete(moved[0]);
+        }
+    }
     if(old.length<3 || left.size!==old.length)return false;
     for(const c of old){
-        const matches=[...left].filter(n=>n.face===c.face &&
-            Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<.10*last.pitch);
+        const matches=[...left].filter(n=>n.face===c.face && near(c,n));
         if(matches.length!==1)return false;
         left.delete(matches[0]);
     }
@@ -76,6 +93,9 @@ export class SnapshotCheckpoint {
                 // Undo and item choices can depend on the previous proposal.
                 const next=events[i+1];
                 const delta=next?.tray?.length-event.tray.length;
+                // Old grouped offers depend on the ranking used to generate
+                // their intermediate frames. Only replay needs that ranking.
+                game.session.legacyBatch=!!event.batch;
                 game.session.replayingPick=(delta===1 || delta===-2) &&
                     !next.spent?.length && !next.pendingShuffle && !event.batch;
                 // advise can normalize the stack measurements. Keep the raw
@@ -86,15 +106,28 @@ export class SnapshotCheckpoint {
             game.intermediate=null;
             if(game.steps!==log.steps)return null;
             const next={...input,items:{...log.items}};
+            // Restore explicit corrections, but do not let an old default
+            // overrule a visible reserve with move-out still available.
+            delete next.reviveUncertain;
+            if(last.reviveOverride && log.items.revive){
+                next.reviveOverride=true;
+                delete next.inferredRevival;
+            }else if(last.reviveUncertain && log.items.revive){
+                next.reviveUncertain=true;
+            }
             if(same(events.at(-1).tray,next.tray)){
                 next.undoFace=events.at(-1).undoFace;
                 next.pendingShuffle=events.at(-1).pendingShuffle;
             }
             if(last.batch)game.restoreLegacyOffer(last,result);
+            game.session.legacyBatch=false;
             // A payout can be the first image after restarting. Its separate
             // evidence check is read-only; recommend will apply it exactly once.
             if(!game.bonusEvidence?.(next) && !game.checkSequence(next)){
                 const change=game.transition(next);
+                // A verified split takes priority over a move-out button
+                // that has not darkened yet on the first frame after restart.
+                if(change?.item==='move_out')delete next.inferredRevival;
                 if(!change?.gap){
                     // The tray can arrive before the stack moves. Restore
                     // the verified position, not a pick from an old offset.
@@ -102,12 +135,18 @@ export class SnapshotCheckpoint {
                         !next.spent?.length && !same(last.tray,next.tray) &&
                         JSON.stringify(last.cards)===JSON.stringify(next.cards);
                     if((!change?.frame && !pending) || (!log.steps && isOpening(input)))return null;
-                    if(!normal && !coveredRevival(last,next,log.items,change))return null;
+                    if(!normal && !coveredReserve(last,next,log.items,change))return null;
                 }
+            }
+            if(next.inferredRevival && log.items.move_out){
+                next.items.revive=false;
+                delete next.reviveUncertain;
             }
             delete h.save;
             this.game=game;
             this.log=log;
+            delete input.reviveUncertain;
+            delete input.inferredRevival;
             Object.assign(input,next);
             return game;
         } catch {

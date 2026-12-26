@@ -7,6 +7,8 @@ import {undoSingle} from './supply_undo_single.mjs';
 import {supplyGoldForShape} from './screen_gold.mjs';
 import {protect} from './tray_routes.mjs';
 import {forecastExit,probeAtFour} from './tray_forecast.mjs';
+import {compareExits} from './supply_escape.mjs';
+import {rememberColumns,review} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap} from './snapshot_sequence.mjs';
@@ -15,17 +17,22 @@ const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
 const ordinary={...settings[preset.ordinary],wideBeam:true};
 const mapped={...ordinary,width:36,discount:.96,cost:2,deferLeaves:true};
+const mappedOrdinary={...mapped,transfer:{at:132,cost:48}};
+const firstBoard={...ordinary,width:30,discount:.96,cost:2,guard:31};
 const color={...ordinary,early:{width:28}};
 // A reserve top can get buried again by a second transfer. Prefer spending
 // it on a match over taking a loose board tile that can safely wait.
 const specialLate={...ordinary.late,reserve:2.8,loose:1,guard:31};
 const rebalance={from:156,until:57,blind:1.1,middle:1.16,deep:.95};
-// Recheck the sixth pick under every item budget before risking a full tray.
-const mappedColor={...mapped,width:28,guard:31,late:specialLate,rebalance};
+// Rotating faces can invalidate a planned match after the next clear.
+// Keep flexible board copies for later, even when a redraw leaves just one.
+const mappedColor={...mapped,width:28,guard:31,
+    late:{...specialLate,keepFree:5,keepShallow:2},rebalance};
 const rotatingColor={...mappedColor,focus:1.55};
 const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,
     afterReward:{...ordinary,width:28,discount:.96,cost:2,late:specialLate,rebalance},
     reward:preset.reward,chase:settings.gold_route};
+const firstGold={...gold,width:30,discount:.96,cost:2,guard:31,afterReward:firstBoard};
 
 import {applyStructure,Remaining} from './screen_structure.mjs';
 
@@ -78,12 +85,16 @@ class PlaySession extends ManualSession {
                 const planned=this.activeGold && !this.complete?this.goldMap.preview(observed):observed;
                 const a=ranked.decide(planned,(values,kind)=>{scores=values.slice();mode=kind;});
                 scores.length=v.cards.length;
-                const result=protect(planned,this.base.memory,a,scores);
+                const choice=review(this,planned,a);
+                const result=protect(planned,this.base.memory,choice,scores);
                 if(this.mappedOrdinary || this.mappedColor) {
                     forecastExit(planned,this.base.memory,result,this.mappedColor ? this.world.colors : null);
                 }
                 if(this.mappedColor || this.remaining?.template)
                     probeAtFour(planned,this.base.memory,result);
+                if(this.mappedOrdinary || (this.mappedColor && this.world.colors.remaining<=1) ||
+                   this.remaining?.template)
+                    compareExits(planned,this.base.memory,result,scores);
                 if(planned!==observed && result.checked && result.hidden && v.tray.length===5)
                     result.risk='此步依赖暗牌，请先核对盲堆色边，取一张后重新截图。';
                 if(this.activeGold && result.checked && result.action===null){
@@ -135,6 +146,7 @@ class PlaySession extends ManualSession {
         this.detected??=specialMode(view);
         this.world?.prepare(view,this.mode!=='gold');
         const obs=super.observe(view);
+        if(this.complete||this.remaining?.template)rememberColumns(this);
         const {v,index}=obs;
         for (const [i,c] of v.cards.entries()) {
             if (c.face===17 && c.ready && !c.reserve) {
@@ -161,11 +173,16 @@ class PlaySession extends ManualSession {
                 const memory=this.base.memory,prior=memory.pressure;
                 memory.pressure=(current=v)=>this.goldMap.adjust(current,prior.call(memory,current));
             }
-            const options=this.goldMap.startedComplete ? gold : {...gold,afterReward:null};
+            const options=this.goldMap.startedComplete ? gold :
+                this.estimateDepth || this.remaining?.estimateDepth ? firstGold : {...gold,afterReward:null};
             this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,options,[],null,this.base);
         } else if(this.mappedColor){
-            this.base.options=this.world.colors.remaining>1 ? rotatingColor : mappedColor;
-        } else this.base.options=this.mode==='color' ? color : this.mappedOrdinary ? mapped : ordinary;
+            const colors=this.world.colors;
+            const priority=colors.rotatingPriority(v,this.totals);
+            this.base.options=priority ? {...rotatingColor,rotation:priority} :
+                colors.remaining>1 ? rotatingColor : mappedColor;
+        } else this.base.options=this.estimateDepth ? firstBoard :
+            this.mode==='color' ? color : this.mappedOrdinary ? mappedOrdinary : ordinary;
         return obs;
     }
     decide(view,scores,index) {
@@ -286,6 +303,24 @@ export class PlayHint extends HintSession {
         fresh.session.collected=10;
         fresh.session.base.memory.paid=true;
         fresh.session.cleared=cleared;
+        if(remaining.template){
+            // A known triple stays known after re-anchoring. If the tray
+            // emptied on the tenth pick, the bonus chooses an unknown kind.
+            const before=this.session,after=fresh.session,groups=new Set(rest);
+            after.totals=before.totals.slice();
+            if(triple)after.totals[17]+=3;
+            for(const face of groups)after.totals[face]+=3;
+            after.reserveOrder=before.reserveOrder;
+            // Keep a buried reserve only if it could not have been removed
+            // and the same top is still present. Allocate fresh local IDs.
+            if(groups.size)for(const c of input.cards){
+                if(!c.reserve)continue;
+                const key=Math.round(c.x/after.pitch),list=before.columns.get(key);
+                if(list?.length===2 && list[1]?.face===c.face && list[0] &&
+                   !groups.has(list[0].face))
+                    after.columns.set(key,list.map(({face})=>({face,id:after.nextReserve--})));
+            }
+        }
         fresh.session.goldMap=this.session.goldMap;
         fresh.session.goldMap?.reward(old,input,timer);
         Object.assign(this,fresh,{steps,stamp:null,frame:null,paid:true});

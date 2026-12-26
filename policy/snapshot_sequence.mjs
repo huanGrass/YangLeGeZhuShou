@@ -368,6 +368,8 @@ function addLateTop(before, input, previous, last) {
 function match(game,input,steps,reconcile=false){
     const trial=fork(game),events=[];
     const last=steps.at(-1),target=last.before.cards[last.choice];
+    // Only the skipped frames must reproduce the historical choices.
+    trial.session.legacyBatch=true;
     for(let j=1;j<steps.length;j++){
         const step=steps[j];
         const before=structuredClone(step.before);
@@ -382,6 +384,7 @@ function match(game,input,steps,reconcile=false){
            !sameCard(trial.picked??{},steps[j-1].before.cards[steps[j-1].choice]))return;
         events.push(before);
     }
+    trial.session.legacyBatch=false;
     const result=trial.advise(input);
     // The final, real frame may be the first one to show a lightning
     // tile or its counter. Finish checking the old offer, then switch to

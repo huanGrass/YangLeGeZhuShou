@@ -132,6 +132,7 @@ function choose(v,mem,opt,stock,reportScores) {
         if(c.blind) depth[i]*=opt.blind??1;
         if(!size) depth[i]-=opt.loose??0;
         if(c.reserve) depth[i]+=opt.reserve??0;
+        if(opt.rotation?.[i]) depth[i]+=opt.rotation[i];
         // Open medium piles and blind stacks while the shallow sides
         // can still supply matches. Span measures how many positions
         // must be taken to reach the deepest descendant in the template.
@@ -141,6 +142,12 @@ function choose(v,mem,opt,stock,reportScores) {
             else if(span>20) depth[i]*=span<=80 ? weights.middle : weights.deep;
         }
         if(focus && mem.shape.span[mem.slots.get(c.id)]>deep)depth[i]*=opt.focus;
+        // A loose board tile can wait. A stored tile may be buried by the
+        // next transfer, so do not apply the same discount to the reserve.
+        if(opt.keepFree && !c.reserve) {
+            if(!size) depth[i]-=opt.keepFree;
+            else if(size<=6) depth[i]-=opt.keepShallow/Math.sqrt(size);
+        }
     });
     const values=reportScores ? Array(cards.length).fill(null) : null;
     const paths=[];
@@ -183,17 +190,24 @@ function choose(v,mem,opt,stock,reportScores) {
         }
         const links=opt.reveal && cards.length<=96 ? hiddenEdges(v,mem,bySlot,paths) : null;
         const odds=opt.outs? supplyOdds(v,stock,opt.draws) : null;
-        const chosen=scoreBeam(mem,v,paths,depth,opt,links,odds,values);
+        // Compare routes through one remaining transfer with routes that
+        // save it. A virtual slot must never authorize a real seventh pick.
+        const transfer=opt.transfer && v.active<=opt.transfer.at &&
+            (items.revive || items.move_out) && (!opt.clock || v.collected<8);
+        const beam=transfer ? {...opt,transferCost:opt.transfer.cost} : opt;
+        const chosen=scoreBeam(mem,v,paths,depth,beam,links,odds,values);
         reportScores?.(values,'beam');
         if(chosen>=0 && prevent) deferred=cards[chosen].id;
         else if(chosen>=0) {
             // A sixth unpaired pick shuts off every ordinary continuation except
             // a direct triple. Check both current and newly accessible matches.
             const stage=items.revive?16:items.move_out?1:items.shuffle?2:items.undo?4:8;
-            if(load!==5 || !(opt.guard&stage) || held[cards[chosen].face]===2)
+            const verify=load===5 && (transfer || (opt.guard&stage));
+            const mustClear=transfer && load===6 && !items.revive;
+            if(held[cards[chosen].face]===2 || (!verify && !mustClear))
                 return cards[chosen].id;
             const face=cards[chosen].face;
-            if(paths.some((p,i)=>p && i!==chosen && p.every(j=>j===i || j===chosen) &&
+            if(verify && paths.some((p,i)=>p && i!==chosen && p.every(j=>j===i || j===chosen) &&
                 held[cards[i].face]+Number(cards[i].face===face)===2)) return cards[chosen].id;
         }
     }

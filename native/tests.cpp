@@ -380,7 +380,7 @@ void coveredColorFrames() {
 
 // Cover three quarters with complete ordinary tiles. All dimensions are
 // relative to a half-tile grid, including the custom, asymmetric ink.
-enum class Corner { Bolt, Green, YellowBlock, Color, Blue, ColorHalf, BlankHalf, LowerLip, Stacked, BlankUnderRim,
+enum class Corner { Bolt, PaidBolt, ReserveBolt, Green, YellowBlock, Color, Blue, ColorHalf, BlankHalf, LowerLip, Stacked, BlankUnderRim,
                     InnerStroke, MissingStroke, Seam };
 Board cornerScan(Corner kind, int q, int pitch) {
     int w=10*pitch,h=18*pitch,cx=5*pitch,cy=8*pitch;
@@ -429,7 +429,22 @@ Board cornerScan(Corner kind, int q, int pitch) {
         return tiles::read(pixels.data(),w,h);
     }
     const bool stacked=kind==Corner::Stacked || kind==Corner::BlankUnderRim;
-    if(edge){
+    if(kind==Corner::PaidBolt || kind==Corner::ReserveBolt){
+        // Both the exposed and shaded copy now have ordinary cream fields.
+        // The shaded copy can only be identified from the complete one.
+        auto draw=[&](int x,int y,bool shaded){
+            rect(x-r,y-r,2*r,2*r,shaded?0x93997b:0xf6ffcd);
+            for(int i=0;i<64;++i){
+                int l=i<32?24-i*24/31:18-(i-32)*12/31;
+                int u=i<32?32-i*12/31:40-(i-32)*24/31;
+                if(i>=28 && i<=35){l=0;u=40;}
+                rect(x-20+l,y-32+i,u-l,1,shaded?0x998f1e:0xffef32);
+            }
+        };
+        draw(cx,cy,true);
+        if(kind==Corner::PaidBolt)draw(2*pitch,cy,false);
+        else draw(cx,13*pitch,false);
+    }else if(edge){
         rect(cx-r,cy-r,2*r,2*r,0x93997b);
         if(kind!=Corner::MissingStroke)symbol(cx,cy,true);
     }else if(stacked){
@@ -471,6 +486,16 @@ Board cornerScan(Corner kind, int q, int pitch) {
 }
 
 void hiddenSpecials() {
+    for(auto kind:{Corner::PaidBolt,Corner::ReserveBolt}){
+        const auto b=cornerScan(kind,0,100);
+        check(b.error.empty() && b.cards.size()==4,"cream lightning surface");
+        check(std::count_if(b.cards.begin(),b.cards.end(),[&](const auto& c){
+            return c.bolt && c.timer==0 && c.reserve==(kind==Corner::ReserveBolt);
+        })==1,"untimed lightning location");
+        check(b.hidden.size()==1 && b.hidden[0].bolt && b.hidden[0].timer==0 &&
+              b.hidden[0].face==0 && b.hidden[0].parents.size()==3,
+              "cream lightning corner cannot become an ordinary sample");
+    }
     for(int pitch:{64,90,108}){
         const auto b=cornerScan(Corner::ColorHalf,1,pitch);
         check(b.cards.size()==2 && b.hidden.size()==1 && b.hidden[0].face==b.cards[1].face &&

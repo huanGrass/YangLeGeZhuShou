@@ -1,8 +1,8 @@
-// First attempt only. With no history, the visible overlap graph is very
-// shallow. Prefer a tight group of observed cards that keeps exposing new
-// positions. Repeatedly visiting one coordinate gives diminishing evidence.
 import {ScreenSession} from './screen_session.mjs';
+import {surfacePressure} from './screen_pressure.mjs';
 
+// Legacy multi-pick checkpoints reconstruct the old offer by replaying
+// its original ranking. Keep that ranking confined to batch replay.
 // ScreenRound.site uses a 512-wide lattice with 8 units per tile.
 const stride=512, half=4;
 function openingBonus(round,cards) {
@@ -29,7 +29,20 @@ function openingBonus(round,cards) {
 export class OpeningSession extends ScreenSession {
     observe(view) {
         const observation=super.observe(view);
-        if (!this.round.site || this.round.prior) return observation;
+        const r=this.round;
+        this.estimateDepth=!!r.site && !r.prior && !this.legacyBatch;
+        if (!r.site || r.prior) return observation;
+        if (this.estimateDepth) {
+            // Keep inferred layers out of the observation. The solver may
+            // modify each score vector, so reuse only the underlying estimate.
+            const {index}=observation;
+            let values;
+            this.base.memory.pressure=()=>{
+                values??=surfacePressure(view.cards,r.site,r.picks.map(id=>Math.floor(id/stride)));
+                return index.map(j=>j<0?0:values[j]);
+            };
+            return observation;
+        }
         const memory=this.base.memory;
         const pressure=memory.pressure;
         // The planner still gets exactly the visible paths and target indices

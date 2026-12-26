@@ -10,7 +10,8 @@ const reserve = view => view.cards.filter(c=>c.reserve).map(c=>c.face).sort();
 const depthOf = c => c.stack?.remaining ?? c.rim?.count;
 const directionOf = c => c.stack?.path?.[1] ?? (c.rim?.dx ? [c.rim.dx,0] : null);
 const observationKey = input => JSON.stringify([input.cards,input.tray,input.items,
-    input.undoFace,input.pendingShuffle,input.rules,input.colorFaces]);
+    input.undoFace,input.pendingShuffle,input.rules,input.colorFaces,input.reviveUncertain,
+    input.reviveUncertain && input.dimmedItems]);
 
 function insert(tray,face) {
     const i=tray.indexOf(face);
@@ -377,9 +378,14 @@ export class HintSession {
         let unsettled=false;
         for (const {card:{index,value},item,hand} of choices) {
             const shift=motion.get(value);
-            const corrected=shift==='moving' && changing.length===1 && !item &&
-                !input.spent?.length && correctedSlide(this.frame,index,now,pitch,pan);
-            const slide=corrected || shift==='advanced' && moving.length===1 && !item && !input.spent?.length &&
+            // A pick and a transfer can arrive together. transfer() already
+            // checked the exact split and all three reserve faces. Require a
+            // unique slide and reject contradictory button evidence.
+            const canSlide=!input.spent?.length ||
+                (item && input.spent.length===1 && input.spent[0]===item);
+            const corrected=shift==='moving' && changing.length===1 && canSlide &&
+                correctedSlide(this.frame,index,now,pitch,pan);
+            const slide=corrected || shift==='advanced' && moving.length===1 && canSlide &&
                 ![...drift].some(([n,p])=>p.face===value.face && depthOf(n)<depthOf(p) &&
                     Math.max(Math.abs(n.x-p.x),Math.abs(n.y-p.y))>=.045*pitch);
             if(input.confirmPick==null && (changing.length>1 ||
@@ -389,7 +395,7 @@ export class HintSession {
                     const frame=this.mappedStack(input,value,shift);
                     if(frame)mapped.push({frame,card:{index,value},item,hand});
                 }
-                if(item || !slide)continue;
+                if(!slide)continue;
             }
             const frame=this.project(input,value,item);
             if(!frame){
@@ -397,8 +403,8 @@ export class HintSession {
                 if(slide)unsettled=true;
                 continue;
             }
-            const pick={frame,card:{index,value},item,hand,corrected};
-            const change=!item && slide ? steadyStacks(pick,input,drift) : pick;
+            const pick={frame,card:{index,value},item,hand,corrected,slide};
+            const change=slide ? steadyStacks(pick,input,drift) : pick;
             // Only old checkpoints contain an explicit choice.
             if(input.confirmPick===index)return change;
             const unchanged=!shift && (value.reserve || !this.matched) &&
@@ -478,6 +484,15 @@ export class HintSession {
         s.pending=null;
         for (const key of Object.keys(s.items)) s.items[key]=input.items[key] ? 1 : 0;
         if (item) s.items[item]=0;
+        // Uncertain reserve history must not fund a seventh pick. Keep the
+        // user's inventory intact until a transfer or the button confirms it.
+        if (input.reviveUncertain) {
+            s.items.revive=0;
+            // A late join may show a disabled button without a recorded use.
+            // Exclude it from this decision without spending it in the log.
+            for(const key of Object.keys(s.items))
+                if(input.dimmedItems?.includes(key)) s.items[key]=0;
+        }
         const scores=Array(input.cards.length).fill(null);
         const h=this.history;
         if (card || undo || change.revealed || gap) h?.verify(frame.view);

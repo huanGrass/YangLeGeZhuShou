@@ -52,6 +52,62 @@ export function reachableTriples(world,greedy=false) {
     };
 }
 
+// Compare only the first moves the tray guard allows. Each candidate gets
+// the same hypothetical distribution of unknown faces and payout holes.
+// A successful search on a sample is a vote, never a verified route.
+export function compareExits(v,mem,result,scores) {
+    const {cards,tray,items,active,lastUndo}=v;
+    const paid=mem.paid;
+    if(active>66 || active<=12 || active%3 || items.revive || items.move_out ||
+        (!paid && items.shuffle) || tray.length<(paid?2:3) || tray.length>=6 ||
+        typeof result.action!=='number') return;
+    const ref=cards.find(c=>c.id===result.action);
+    if(!ref?.ready || tray.filter(f=>f===ref.face).length===2) return;
+
+    const seen=new Int16Array(18);
+    for(const f of tray) seen[f]++;
+    for(const c of cards) if(c.face) seen[c.face]++;
+    const known=seen.reduce((n,k)=>n+k,0);
+    // Leave small, nearly revealed endings to the exact search.
+    if(known>=active || (!paid && active<=24 && active-known<=8)) return;
+    // Cleared sets remove a multiple of three of each face. Round up the
+    // observed counts to get the minimum stock, not an assumed deal.
+    const stock=seen.map(k=>3*Math.ceil(k/3));
+    const spare=active-stock.reduce((n,k)=>n+k,0);
+    if(spare<0) return;
+    const root=frontier(v,mem,stock,spare);
+    if(!root) return;
+    const picks=cards.map((c,i)=>i).filter(i=>{
+        const c=cards[i];
+        return c.ready && c.id!==ref.id && c.id!==lastUndo &&
+            (!result.routes || result.routes.get(c.id)===result.hidden);
+    }).sort((a,b)=>(scores[b]??-Infinity)-(scores[a]??-Infinity)).slice(0,5);
+    if(!picks.length) return;
+    const indices=picks.map(i=>root.byToken.get(cards[i].id));
+    const current=root.byToken.get(ref.id),votes=picks.map(()=>0);
+    const samples=18,need=paid?4:3;
+    const margin=paid ? .22 : .18;
+    let valid=0;
+    for(let i=0;i<samples;i++) {
+        const world=drawFrontier(root,i);
+        if(!world) continue;
+        const solve=reachableTriples(world,true);
+        const base=solve(current,need,80);
+        if(!base) continue;
+        valid++;
+        for(let j=0;j<picks.length;j++) {
+            const alt=solve(indices[j],need,80);
+            if(alt===-base) votes[j]+=alt;
+        }
+        // Even unanimous remaining samples cannot reverse this decision.
+        if(Math.max(...votes)+samples-i-1<Math.max(2,valid*margin)) return;
+    }
+    const best=Math.max(...votes);
+    if(valid<6 || best<Math.max(2,valid*margin)) return;
+    result.action=cards[picks[votes.indexOf(best)]].id;
+    result.changed=true;
+}
+
 export function escapePick(v,mem,stock,action,opt) {
     if(!stock || typeof action!=='number' || v.tray.length<(opt.low??4) || v.tray.length>=6) return action;
     const stage=v.items.revive ? 4 : v.items.move_out ? 2 : v.items.shuffle ? 1 : 0;

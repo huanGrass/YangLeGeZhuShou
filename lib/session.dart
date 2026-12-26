@@ -18,7 +18,16 @@ class Play {
         final saved = base64Decode(file['pixels']);
         if (file['version'] == 1 &&
             saved.length <= patternCapacity * _bytes &&
-            saved.length % _bytes == 0) bank = _usableSamples(saved);
+            saved.length % _bytes == 0) {
+          bank = _usableSamples(saved);
+          // Keep every ID until the bank is full. A complete ordinary
+          // observation can still disprove a suspected legacy lightning.
+          _legacyBolts.addAll(_lightningSlots(bank));
+          final confirmed = file['confirmedOrdinary'];
+          if (confirmed is List) {
+            _legacyBolts.removeAll(confirmed.whereType<int>());
+          }
+        }
       }
     } catch (_) {
       engine.warning = '图案缓存无效，已从本局重新学习';
@@ -26,6 +35,34 @@ class Play {
   }
   static const _templateFile = 'patterns-v1.json';
   static const _bytes = patternBytes;
+
+  static Iterable<int> _lightningSlots(Uint8List pixels) sync* {
+    for (int end = pixels.length; end > 0; end -= _bytes) {
+      if (legacyLightning(Uint8List.sublistView(pixels, end - _bytes, end))) {
+        yield end ~/ _bytes;
+      }
+    }
+  }
+
+  // Only a complete ordinary observation can protect a lookalike across
+  // restarts. Keep the optional evidence beside the pixels it describes.
+  void _acceptPatterns(Uint8List proposed, List<int> hand, List<Map> visible) {
+    final suspects = _legacyBolts.length;
+    _legacyBolts.removeWhere(
+        (id) => hand.contains(id) || visible.any((tile) => tile['face'] == id));
+    if (identical(proposed, bank) && suspects == _legacyBolts.length) return;
+    bank = proposed;
+    final lookalikes = _lightningSlots(bank).toSet();
+    _legacyBolts.retainAll(lookalikes);
+    final confirmed = lookalikes.difference(_legacyBolts);
+    engine.save(
+        _templateFile,
+        jsonEncode({
+          'version': 1,
+          'pixels': base64Encode(bank),
+          if (confirmed.isNotEmpty) 'confirmedOrdinary': confirmed.toList()
+        }));
+  }
 
   // An old, vertically displaced crop could be appended as a new face and
   // then match the original in the opposite direction, blocking every scan.
@@ -76,6 +113,7 @@ class Play {
   final PolicyRuntime engine;
   final stock = {for (final key in items.keys) key: true};
   Uint8List bank = Uint8List(0);
+  final _legacyBolts = <int>{};
   Map<String, dynamic>? previous;
   List<int> buttons = [-1, -1, -1];
   int? undoFace;
@@ -85,6 +123,8 @@ class Play {
   int verifiedSteps = 0;
   int offset = 0;
   String? _detected;
+  bool _reviveOverride = false;
+  bool _reviveUncertain = false;
   final rotating = <int>{};
   void reset({bool keepProgress = false, bool clearPatterns = false}) {
     waitingForSecond = false;
@@ -99,10 +139,13 @@ class Play {
     buttons = [-1, -1, -1];
     if (!keepProgress) {
       _detected = null;
+      _reviveOverride = false;
+      _reviveUncertain = false;
       stock.updateAll((_, __) => true);
       rotating.clear();
     }
     if (clearPatterns) {
+      _legacyBolts.clear();
       bank = Uint8List(0);
       engine.forget(_templateFile);
     }
@@ -116,9 +159,28 @@ class Play {
         if (b.boltSlots[i] == 1) b.hand[i]
     };
     final needed = <int>{...b.hand};
+    final complete = <int>{...b.hand};
     for (final c in b.observed) {
       if (c.containsKey('gold')) continue;
-      needed.add(c['face'] as int);
+      final id = c['face'] as int;
+      needed.add(id);
+      if ((c['parents'] as List).isEmpty) complete.add(id);
+    }
+    final old = bank.length ~/ _bytes;
+    // A scan already in flight can still contain a retired reference.
+    // A confirmed ordinary tile keeps its identity even after it is covered.
+    for (final id in needed.difference(complete)) {
+      if (id <= 0 || id * _bytes > b.patterns.length) continue;
+      final sample =
+          Uint8List.sublistView(b.patterns, (id - 1) * _bytes, id * _bytes);
+      if (!legacyLightning(sample)) continue;
+      if (old > 0) {
+        final prior = matchPatterns(bank, sample)?.last;
+        if (prior == null || prior <= old && !_legacyBolts.contains(prior)) {
+          continue;
+        }
+      }
+      special.add(id);
     }
     needed.removeAll(special);
     final n = b.patterns.length ~/ _bytes;
@@ -133,12 +195,14 @@ class Play {
           .add(Uint8List.sublistView(b.patterns, (i - 1) * _bytes, i * _bytes));
     }
     final data = patches.toBytes();
-    final old = bank.length ~/ _bytes;
     final match = old > 0 && ordinary.isNotEmpty
         ? matchPatterns(bank, data)
         : [0, for (int i = 0; i < ordinary.length; i++) old + i + 1];
     if (match == null) throw 'patterns';
-    final added = BytesBuilder()..add(bank);
+    final added = BytesBuilder();
+    Uint8List? repaired;
+    // A complete ordinary tile has stronger evidence than a cached silhouette.
+    final free = _legacyBolts.where((id) => !match.contains(id)).toList();
     final markedOnly = b.markedOnly;
     var count = old;
     for (int i = 0; i < ordinary.length; i++) {
@@ -152,6 +216,13 @@ class Play {
             shrinkingCopy(sample, bank, data)) {
           throw 'motion';
         }
+        if (count == patternCapacity && free.isNotEmpty) {
+          final slot = free.removeLast();
+          repaired ??= Uint8List.fromList(bank);
+          repaired.setRange((slot - 1) * _bytes, slot * _bytes, sample);
+          ids[ordinary[i]] = slot;
+          continue;
+        }
         if (++count > patternCapacity) throw 'patterns';
         ids[ordinary[i]] = count;
         added.add(sample);
@@ -160,7 +231,15 @@ class Play {
     for (final i in special) {
       if (i >= 0 && i < ids.length) ids[i] = 17;
     }
-    return (ids, added.takeBytes());
+    final prior = repaired ?? bank;
+    if (added.isEmpty) return (ids, prior);
+    return (
+      ids,
+      (BytesBuilder()
+            ..add(prior)
+            ..add(added.takeBytes()))
+          .takeBytes()
+    );
   }
 
   static bool near(Map c, Map d, double p) =>
@@ -173,6 +252,18 @@ class Play {
       result.remove(n);
     }
     return result;
+  }
+
+  // A manual resume can skip the entire revival, including picking all
+  // three reserve tiles back up. Recognize a single pick, undo or triple
+  // without relying on the number of cards left in reserve.
+  static bool _singleTrayChange(List<int> before, List<int> after) {
+    final delta = after.length - before.length;
+    if (delta == 1) return difference(before, after).isEmpty;
+    if (delta == -1) return difference(after, before).isEmpty;
+    if (delta != -2) return false;
+    final removed = difference(before, after);
+    return removed.length == 2 && removed.first == removed.last;
   }
 
   // A real endgame can have a handful of tiles in the middle too. Compare
@@ -202,7 +293,9 @@ class Play {
     }
     final (ids, proposed) = mapFaces(b);
     if (options['newRound'] == true) reset();
-    if (options['resume'] == true) reset(keepProgress: true);
+    final resuming = options['resume'] == true;
+    final beforeResume = resuming ? previous : null;
+    if (resuming) reset(keepProgress: true);
     // Keep learned sites comparable after a window or DPI change.
     final k = 900 / b.playWidth;
     final pitch = (k * b.pitch).round();
@@ -240,12 +333,17 @@ class Play {
         .map((c) => c['face'] as int)
         .toList();
     final old = previous;
-    final oldHand = old?['tray'] as List<int>? ?? [];
-    final oldVisible = old == null
+    final prior = old ?? beforeResume;
+    final oldHand = prior?['tray'] as List<int>? ?? [];
+    final oldVisible = prior == null
         ? <Map<String, dynamic>>[]
-        : (old['cards'] as List<Map<String, dynamic>>)
+        : (prior['cards'] as List<Map<String, dynamic>>)
             .where((c) => c['parents'].isEmpty as bool)
             .toList();
+    final oldReserve = [
+      for (final c in oldVisible)
+        if (c['reserve'] == true) c['face'] as int
+    ];
     final spent = <String>{};
     final available = {...stock};
     final correction = options['items'] as Map?;
@@ -257,26 +355,29 @@ class Play {
     final nextButtons = [...buttons];
     for (int i = 0; i < b.buttons.length; i++) {
       if (b.buttons[i] == -1) continue;
-      if (buttons[i] == 1 && b.buttons[i] == 0 && correction == null)
-        spent.add(items.keys.elementAt(i + 1));
+      // The tray transfer may be verified one capture before the button
+      // darkens. Do not charge the same item on a later pick.
+      final name = items.keys.elementAt(i + 1);
+      if (buttons[i] == 1 &&
+          b.buttons[i] == 0 &&
+          available[name] == true &&
+          correction == null) {
+        spent.add(name);
+      }
       nextButtons[i] = b.buttons[i];
     }
     final same = sameHand(hand, oldHand);
-    if (old != null &&
-        !same &&
-        reserve.length == 3 &&
-        !sameHand(reserve, [
-          for (final c in oldVisible)
-            if (c['reserve'] == true) c['face'] as int
-        ])) {
-      if (hand.length == 4 &&
+    final reserveChanged = !sameHand(reserve, oldReserve);
+    if (prior != null && !same && reserve.length == 3 && reserveChanged) {
+      if (oldHand.length >= 3 &&
+          sameHand(oldHand.take(3).toList(), reserve) &&
+          sameHand(oldHand.skip(3).toList(), hand)) {
+        spent.add(oldHand.length == 7 ? 'revive' : 'move_out');
+      } else if (old != null &&
+          hand.length == 4 &&
           oldHand.length >= 5 &&
           difference(oldHand, [...hand, ...reserve]).isEmpty) {
         spent.add('revive');
-      } else if (oldHand.length >= 3 &&
-          sameHand(oldHand.take(3).toList(), reserve) &&
-          sameHand(oldHand.skip(3).toList(), hand)) {
-        spent.add('move_out');
       }
     }
     if (old != null &&
@@ -312,6 +413,39 @@ class Play {
     for (final name in spent) {
       available[name] = false;
     }
+    // Either transfer puts cards in reserve. With move-out visibly unused,
+    // even a single remaining card proves revival, including a late join.
+    final override = correction?['revive'] as bool? ?? _reviveOverride;
+    final moveButton = b.buttons.isEmpty ? -1 : b.buttons.first;
+    final hasReserve = reserve.isNotEmpty && reserve.length <= 3;
+    // With continuous observations the planner can verify the actual
+    // transfer. A button can still look lit just after a normal move-out.
+    final inferredRevival = !override &&
+        hasReserve &&
+        moveButton == 1 &&
+        available['move_out'] == true &&
+        (old == null || _reviveUncertain && oldReserve.isNotEmpty);
+    if (inferredRevival) available['revive'] = false;
+    if (hasReserve &&
+        moveButton == 0 &&
+        buttons.first < 0 &&
+        correction?['move_out'] == null) {
+      available['move_out'] = false;
+    }
+    // On a cold mid-game join the reserve may already have been emptied.
+    // A verified checkpoint can replace this conservative estimate.
+    final midGame = prior == null
+        ? hand.isNotEmpty || hasReserve
+        : resuming &&
+            spent.isEmpty &&
+            (oldHand.length == 7 && hand.length < 7 ||
+                reserveChanged && hasReserve ||
+                !same && !_singleTrayChange(oldHand, hand));
+    final uncertain = !override &&
+        available['revive'] == true &&
+        (_reviveUncertain ||
+            midGame ||
+            (hasReserve && moveButton < 0 && available['move_out'] == true));
     final colors = {
       ...rotating,
       for (final c in visible)
@@ -322,6 +456,14 @@ class Play {
       'cards': cards,
       'pitch': pitch,
       'items': available,
+      if (inferredRevival) 'inferredRevival': true,
+      if (override) 'reviveOverride': true,
+      if (uncertain) 'reviveUncertain': true,
+      if (uncertain && nextButtons.contains(0))
+        'dimmedItems': [
+          for (int i = 0; i < nextButtons.length; i++)
+            if (nextButtons[i] == 0) items.keys.elementAt(i + 1)
+        ],
       'spent': spent.toList(),
       'undoFace': nextUndo,
       'pendingShuffle': nextPending,
@@ -360,6 +502,12 @@ class Play {
       if (restored is Map) available.addAll(Map<String, bool>.from(restored));
       final used = output['usedItem'];
       if (used is String && items.containsKey(used)) available[used] = false;
+      _reviveOverride = output['newOpening'] != true &&
+          available['revive'] == true &&
+          (restored is Map ? output['reviveOverride'] == true : override);
+      _reviveUncertain = output['newOpening'] != true &&
+          available['revive'] == true &&
+          (restored is Map ? output['reviveUncertain'] == true : uncertain);
       stock.addAll(available);
       previous = input;
       buttons = nextButtons;
@@ -368,11 +516,7 @@ class Play {
       pending = nextPending;
       suggestion = output['item'];
       verifiedSteps = offset + (output['steps'] as int? ?? 0);
-      if (proposed.length != bank.length) {
-        bank = proposed;
-        engine.save(_templateFile,
-            jsonEncode({'version': 1, 'pixels': base64Encode(bank)}));
-      }
+      _acceptPatterns(proposed, hand, visible);
     }
     return {
       ...output,

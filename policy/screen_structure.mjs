@@ -5,6 +5,7 @@ import {inferLayout,learnEnds} from './screen_inference.mjs';
 import {prepareShape,ShapeMemory} from './gold_open_play.mjs';
 import {prepareWork} from './supply_policy.mjs';
 import {liveLayers} from './gold_live_layers.mjs';
+import {surfacePressure} from './screen_pressure.mjs';
 
 const stride=512, site=id=>Math.floor(id/stride);
 const overlap=(a,b)=>Math.max(Math.abs(a%stride-b%stride),Math.abs(site(a)-site(b)))<8;
@@ -160,11 +161,10 @@ export function applyStructure(s,view,obs){
         const i=slots.get(id+1);
         if(i!==undefined)m.live[i]=0;
     }
-    // The ordinary path already incorporates graph work via round.score.
-    // Avoid counting it again or perturbing the opening/colour estimates.
-    m.scoredWork=!s.activeGold;
+    // Both round.score and the first-attempt estimate include graph work.
+    m.scoredWork=!s.activeGold || s.estimateDepth;
     joinEdges(r,v);
-    if(!s.activeGold)return;
+    if(m.scoredWork)return;
     const original=m.pressure;
     const values=original.call(m,v);
     const depth=ShapeMemory.prototype.pressure.call(m,v);
@@ -189,6 +189,8 @@ export class Remaining {
     constructor(s,view,timer){
         const r=s.round,m=s.base.memory;
         this.template=!!r.slots && s.complete;
+        if(this.template)this.layout=r.slots;
+        this.estimateDepth=s.estimateDepth;
         this.history=s.world?.history;
         const grid=r.site;
         const [ox,oy]=r.slots?.[0]??[0,0];
@@ -264,6 +266,15 @@ export class Remaining {
         m.shape=shape;
         m.slots=positions;
         m.live=live.slice();
+        v.active=Math.max(v.cards.length+v.tray.length+1,this.total-s.cleared);
+        if(this.estimateDepth && this.path){
+            // A payout changes the board, but the positions already dug
+            // through still locate the deeper piles. Keep the fresh IDs.
+            const values=surfacePressure(view.cards,this.locate,this.path);
+            m.scoredWork=true;
+            m.pressure=()=>index.map(j=>j<0?0:values[j]);
+            return;
+        }
         const local=m.pressure(v),depth=liveLayers(shape,live);
         // After the random removal, two equally tall piles may still
         // protect very different numbers of cards. Use the surviving
@@ -277,9 +288,12 @@ export class Remaining {
             const j=positions.get(c.id);
             return j===undefined?local[i]??0:Math.max(depth[j],Math.min(3,local[i]??0));
         });
-        v.active=Math.max(v.cards.length+v.tray.length+1,this.total-s.cleared);
     }
     confirm(m,{a,card}){
+        // A shuffle changes faces, but the last unpaired pick can still
+        // be undone. Its screen identifier may now refer to a deeper tile.
+        if(this.template && a==='shuffle')return;
+        this.pickedSlot=undefined;
         if(a==='undo' && this.previous){
             this.live=this.previous;
             this.previous=null;
@@ -288,6 +302,7 @@ export class Remaining {
         }else if(card && !card.reserve){
             this.previous=this.live.slice();
             const i=m.slots.get(a);
+            this.pickedSlot=i;
             if(i!==undefined)this.live[i]=0;
             this.path?.push(this.locate(card));
             this.changed=true;

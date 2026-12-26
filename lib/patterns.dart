@@ -9,6 +9,57 @@ const patternSide = 16;
 const patternBytes = patternSide * patternSide * 3;
 const patternCapacity = 16;
 
+// Older scans could learn a white-backed lightning from a shaded copy.
+// This check is only for stored 16x16 samples. Require both sloping tips,
+// a wide yellow waist and clear cream margins. The outer row may be a rim.
+bool legacyLightning(Uint8List sample) {
+  var margins = 0, yellow = 0, otherInk = 0;
+  final widths = List.filled(patternSide, 0);
+  final sums = List.filled(patternSide, 0);
+  for (int y = 1; y < 15; y++) {
+    for (int x = 1; x < 15; x++) {
+      final i = (y * patternSide + x) * 3;
+      final r = sample[i], g = sample[i + 1], b = sample[i + 2];
+      if (r >= 225 && g >= 235 && b >= 185 && b <= 225) {
+        if (x <= 2 || x >= 13) margins++;
+        continue;
+      }
+      if (r < 165 ||
+          g < 132 ||
+          r - b < 74 ||
+          g - b < 58 ||
+          r - g < -8 ||
+          r - g > 60) {
+        if (b < 165 || g < 218) otherInk++;
+        continue;
+      }
+      widths[y]++;
+      sums[y] += x;
+      if (r >= 235 && g >= 215 && b <= 165) yellow++;
+    }
+  }
+  if (margins < 52 ||
+      otherInk > 8 ||
+      yellow < 12 ||
+      widths[7] < 7 ||
+      widths[8] < 7 ||
+      widths[2] > 4 ||
+      widths[13] > 4 ||
+      widths[5] > 6 ||
+      widths[10] > 6) return false;
+  double center(int y) => sums[y] / widths[y];
+  // Separated stripes can share the same tips and waist. Require a
+  // continuous stroke through the middle twelve rows of the sample.
+  for (int y = 2; y <= 13; y++) {
+    if (widths[y] == 0 || (y > 2 && (center(y) - center(y - 1)).abs() > 2))
+      return false;
+  }
+  return center(2) >= center(5) + 1 &&
+      center(10) >= center(13) + 1 &&
+      center(5) < 7.5 &&
+      center(10) > 7.5;
+}
+
 extension ColorLearning on Board {
   // Slots and full ordinary tiles are sampled before recoloring panels.
   // A covered fragment cannot corroborate the size of the artwork.

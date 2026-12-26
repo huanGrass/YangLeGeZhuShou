@@ -1,7 +1,7 @@
 name: tile_snapshot
 description: 羊了个助手，在 Windows 和安卓上分析牌局，推荐当前最优走法。
 publish_to: none
-version: 1.0.10+46
+version: 1.0.11+47
 environment:
   sdk: '>=3.6.0 <4.0.0'
 dependencies:

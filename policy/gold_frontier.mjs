@@ -14,7 +14,7 @@ function shuffle(values, draw) {
 
 // Geometry is the player's estimate after the random payout. Only the real
 // tray, recognized symbols, and visible legal actions constrain a sample.
-export function frontier(view, memory, remaining) {
+export function frontier(view, memory, remaining, spare=0) {
     if (!remaining) return null;
     const bag = remaining.slice(), held = new Uint8Array(bag.length);
     for (const f of view.tray) { held[f]++; bag[f]--; }
@@ -45,8 +45,8 @@ export function frontier(view, memory, remaining) {
     const missing = slots.length + view.tray.length - view.active;
     const unseen = cards.flatMap((c, i) => c === null ? [i] : []);
     if (missing < 0 || missing > unseen.length) return null;
-    if (bag.reduce((a,b) => a+b, 0) !== cards.filter(c => !c?.face).length - missing) return null;
-    return {cards, parents, byToken, unseen, missing, held, bag, load:view.tray.length};
+    if (bag.reduce((a,b) => a+b, 0)+spare !== cards.filter(c => !c?.face).length - missing) return null;
+    return {cards, parents, byToken, unseen, missing, held, bag, spare, load:view.tray.length};
 }
 
 export function drawFrontier(root, sample, flat = false) {
@@ -89,8 +89,15 @@ export function drawFrontier(root, sample, flat = false) {
         const i = orderLive[j];
         for (const child of children[i]) height[i] = Math.max(height[i], height[child]+1);
     }
+    // When only the residues modulo three are known, assign the spare
+    // triples before permuting the bag. Never change the shared counts.
+    const counts = root.spare ? root.bag.slice() : root.bag;
+    if (root.spare) {
+        const draw = generator(Math.imul(sample + 432, 2654435761));
+        for (let n=0; n<root.spare; n+=3) counts[1+Math.floor(draw()*16)]+=3;
+    }
     const bag = [];
-    for (let f = 1; f < root.bag.length; f++) for (let n = 0; n < root.bag[f]; n++) bag.push(f);
+    for (let f = 1; f < counts.length; f++) for (let n = 0; n < counts[f]; n++) bag.push(f);
     if (bag.length !== unknown.length) return null;
     if (flat && bag.length) {
         // Ablation deliberately discards relative frequencies among possible types.

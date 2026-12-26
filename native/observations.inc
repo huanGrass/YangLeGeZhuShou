@@ -168,12 +168,15 @@ int boltTimer(const Image& im,int x,int y,int p){
     return base<145?-1:(rows*4+20)/41;
 }
 bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
-                std::vector<std::pair<int,int>>& lowerRails){
+                std::vector<std::pair<int,int>>& lowerRails,std::set<int>& boltFaces){
     auto add=[&](int x,int y,bool marked,int timer,int sampleY){
         if(x<p*.44 || x>im.w-p*.44 || y<top || y>bottom)return true;
         auto inPlace=[&](const Card& c){return std::abs(x-c.x)<.48*p&&std::abs(y-c.y)<.48*p;};
         auto hit=std::find_if(b.cards.begin(),b.cards.end(),inPlace);
         if(hit!=b.cards.end() && (hit->marked || hit->bolt))return true;
+        // After payout the cream backing also passes the ordinary detector.
+        // Keep its sample for corner matching, but remember what it represents.
+        if(!marked && hit!=b.cards.end() && hit->face)boltFaces.insert(hit->face);
         int f=marked?identify(b,im,x,sampleY,p,true):0;
         if(marked && !f)return false;
         Card c{x,y,p,f};
@@ -233,10 +236,13 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
     auto bolts=components(im,top,min(im.h,tr.y+tr.h),true);
     for(auto box:bolts){
         int x=box.x+int(box.w*.53),y=box.y+int(box.h*.49);
-        bool inTray=y>=tr.y;
-        int s=inTray?tr.h:p;
+        if(y>=tr.y)continue;
+        int s=p;
+        for(const auto& c:b.cards)if(c.reserve && std::abs(c.x-x)<.15*p && std::abs(c.y-y)<.15*p){
+            s=c.size;
+            break;
+        }
         if(box.w<.30*s||box.w>.51*s||box.h<.51*s||box.h>.76*s)continue;
-        if(inTray)continue;
         int timer=boltTimer(im,x,y,s);
         if(timer>=0&&!add(x,y,false,timer,y))return false;
     }

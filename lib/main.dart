@@ -685,7 +685,7 @@ class _ReviewState extends State<ReviewPage> {
         },
         onItem: _active && !_intro && _status['outOfSync'] != true
             ? (key) => _adjust({
-                  'items': {..._items, key: !(_items[key] ?? true)}
+                  'items': {key: !(_items[key] ?? true)}
                 })
             : null,
         onReset: _manual || _intro || _status.isEmpty ? null : _resetRound,

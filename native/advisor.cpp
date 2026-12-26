@@ -1,8 +1,10 @@
 #include "tiles.h"
+#include "mapped/engine.hpp"
 #include "quickjs/quickjs.h"
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 
 // The owner serializes all calls. A Dart worker can move between OS threads.
@@ -14,6 +16,7 @@ struct Advisor {
     JSContext* ctx=nullptr;
     Host host=nullptr;
     Clock::time_point deadline;
+    std::unique_ptr<tiles::mapped::Engine> planner;
     bool ready=false;
     ~Advisor(){
         if(rt)JS_UpdateStackTop(rt);
@@ -40,6 +43,39 @@ static JSValue hostCall(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
     JSValue result=JS_ParseJSON(ctx,data,std::strlen(data),"host");
     std::free(data);
     return result;
+}
+// The policy supplies two bounded integer buffers. Keep scratch space on
+// this advisor, never on a thread shared by unrelated Dart isolates.
+static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
+    using namespace tiles::mapped;
+    if(n!=2 || !JS_IsArrayBuffer(args[0]) || !JS_IsArrayBuffer(args[1]))
+        return JS_NewInt32(ctx,-1);
+    auto* a=static_cast<Advisor*>(JS_GetContextOpaque(ctx));
+    size_t bytes=0,length=0;
+    const auto* layout=JS_GetArrayBuffer(ctx,&bytes,args[0]);
+    if(!layout)return JS_HasException(ctx)?JS_EXCEPTION:JS_NewInt32(ctx,-1);
+    const auto* view=JS_GetArrayBuffer(ctx,&length,args[1]);
+    if(!view)return JS_HasException(ctx)?JS_EXCEPTION:JS_NewInt32(ctx,-1);
+    std::array<int32_t,Engine::header+R> state;
+    if(!bytes || bytes%sizeof(int32_t) || bytes>Engine::maxWords*sizeof(int32_t) ||
+       length!=sizeof(state))return JS_NewInt32(ctx,-1);
+    try {
+        if(!a->planner)a->planner=std::make_unique<Engine>();
+        // ArrayBuffer storage is byte-addressed. Reuse an aligned copy
+        // only after comparing all the bytes of this particular layout.
+        const auto& known=a->planner->signature;
+        std::vector<int32_t> map;
+        if(bytes!=known.size()*sizeof(int32_t) || std::memcmp(known.data(),layout,bytes)){
+            map.resize(bytes/sizeof(int32_t));
+            std::memcpy(map.data(),layout,bytes);
+        }
+        std::memcpy(state.data(),view,length);
+        const auto& slots=map.empty()?known:map;
+        const int pick=a->planner->recommend(slots.data(),slots.size(),state.data(),state.size());
+        return JS_NewInt32(ctx,pick);
+    } catch(const std::bad_alloc&){
+        return JS_NewInt32(ctx,-1);
+    }
 }
 static JSModuleDef* load(JSContext* ctx,const char* name,void* opaque){
     auto* a=static_cast<Advisor*>(opaque);
@@ -86,6 +122,7 @@ char* advise(Advisor* a,const char* input){
     JSValue global=JS_GetGlobalObject(ctx);
     if(!a->ready){
         JS_SetPropertyStr(ctx,global,"host",JS_NewCFunction(ctx,hostCall,"host",2));
+        JS_SetPropertyStr(ctx,global,"templatePick",JS_NewCFunction(ctx,templatePick,"templatePick",2));
         constexpr char source[]="import './entry.mjs';";
         JSValue boot=JS_Eval(ctx,source,sizeof(source)-1,"boot.mjs",JS_EVAL_TYPE_MODULE);
         if(JS_IsException(boot)){JS_FreeValue(ctx,global);return failure(ctx);}

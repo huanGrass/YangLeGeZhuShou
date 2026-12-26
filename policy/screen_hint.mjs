@@ -89,6 +89,11 @@ function recommend(input,Session) {
             game=new Session(input,history);
     }
     delete input.cloudChanged;
+    // A single transfer cannot spend both items. Keep the verified board
+    // until the button and reserve agree, including on a visible seventh pick.
+    const last=game??partial;
+    if(last?.retry && input.spent?.includes('revive') && input.spent.includes('move_out'))
+        return last.retry(input);
     if (game) {
         const result=game.acceptSequence?.(input)??game.advise(input);
         if (result) {
@@ -101,13 +106,15 @@ function recommend(input,Session) {
     }
     // An unchanged empty tray alone cannot distinguish a late animation
     // from a replay. Keep the last verified still until a confirmed opening.
-    const last=game??partial;
     const completed=completesOpening(last,input);
     if (completed || restartedAfterExit(last,input) ||
         (newOpening(input) && (!last?.retry || last.frame?.view.tray.length ||
                               replacedOpening(last,input)))) {
         if(last && !completed){
             input.items={revive:true,move_out:true,undo:true,shuffle:true};
+            delete input.reviveUncertain;
+            delete input.reviveOverride;
+            delete input.inferredRevival;
             input.undoFace=null;
             input.pendingShuffle=false;
             input.spent=[];
@@ -139,7 +146,11 @@ export function createRunner(Session) {
         if(restored)game=restored;
         const result=recommend(input,Session);
         log.record(game,input,result);
-        if(restored)result.restoredItems={...input.items};
+        if(restored){
+            result.restoredItems={...input.items};
+            if(input.reviveOverride)result.reviveOverride=true;
+            if(input.reviveUncertain)result.reviveUncertain=true;
+        }
         return result;
     };
 }

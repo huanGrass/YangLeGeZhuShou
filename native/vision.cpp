@@ -674,7 +674,9 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         b.cards.push_back({x,y,size,f});b.cards.back().reserve=reserve;
     }
     std::vector<std::pair<int,int>> lowerRails;
-    if(!addSpecial(b,im,tr,top,bottom,pitch,lowerRails))return fail("unknown");
+    std::set<int> boltFaces;
+    for(const auto& c:b.slots)if(c.bolt)boltFaces.insert(c.face);
+    if(!addSpecial(b,im,tr,top,bottom,pitch,lowerRails,boltFaces))return fail("unknown");
     // Match visible and tray icons independently first. A previously learned
     // icon can then identify a quarter when no complete copy remains in view.
     constexpr int stride=sizeof(Pattern);
@@ -708,6 +710,12 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         if(ref)for(size_t i=0;i<p.size();++i)p[i]=ref[i];
     }
     readCorners(b,im,top,bottom,display,bank,bytes);
+    // A shaded copy can match a full tile on the board, in reserve or in
+    // the tray. Never export its temporary sample ID as an ordinary face.
+    for(auto group:{&b.hidden,&b.unlinked})for(auto& c:*group)if(boltFaces.count(c.face)){
+        c.face=0;
+        c.bolt=true;
+    }
     b.patterns=std::move(display);
     for(auto group:{&b.slots,&b.cards,&b.hidden,&b.unlinked})for(auto& c:*group)c.x+=b.left;
     return b;

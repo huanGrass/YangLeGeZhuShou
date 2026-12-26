@@ -34,6 +34,7 @@ export class ColorPlan {
         this.known=new Set(known);
         this.fixed=new Set();
         this.remaining=24;
+        this.shown=0;
         this.taken=new Uint8Array(18);
         this.markedFaces=new Set();
         this.setFaces();
@@ -63,7 +64,12 @@ export class ColorPlan {
             if(!face)continue;
             const key=slot(c);
             visible.set(key,face);
-            if(this.rotating(c))counts[face]++;
+            if(this.rotating(c)){
+                counts[face]++;
+                // A redraw can hide every copy of a previously observed
+                // symbol. Remember its membership, never its old position.
+                if(this.known.size===24 && face<=16)this.shown|=1<<face;
+            }
             if(c.ready && raw.cards[index[i]].marked===true && face<=16 && !this.fixed.has(key))
                 marked.add(key);
         }
@@ -112,6 +118,37 @@ export class ColorPlan {
             player.faces.delete(key+1);
             player.confirmed.delete(key);
         }
+    }
+    // A symbol seen only on rotating tiles can disappear on the next
+    // clear. Try to take it while there are still redraws to find its
+    // partners. Subtract every frozen copy, including returns and reserve
+    // tiles, before counting distinct regular symbols.
+    rotatingPriority(v,cleared){
+        if(this.known.size!==24 || this.remaining<=3)return null;
+        const regular=new Int16Array(cleared);
+        const held=new Uint8Array(18),ready=new Uint8Array(18);
+        for(const f of v.tray){regular[f]++;held[f]++;}
+        for(const c of v.cards){
+            if(!c.face)continue;
+            if(c.ready)ready[c.face]++;
+            if(!this.rotating(c))regular[c.face]++;
+        }
+        let kinds=0;
+        for(let f=1;f<=16;f++){
+            regular[f]-=this.taken[f];
+            if(regular[f]<0)return null;
+            if(regular[f])kinds++;
+        }
+        if(kinds!==15)return null;
+        const priority=[];
+        for(const [i,c] of v.cards.entries()){
+            const f=c.face;
+            if(!f || regular[f] || held[f]===2 || !this.rotating(c))continue;
+            const need=3-held[f];
+            if(ready[f]>=need && v.tray.length+need<=7)continue;
+            priority[i]=22;
+        }
+        return priority.length ? priority : null;
     }
     adjust(v,depth){
         const n=this.remaining;

@@ -182,13 +182,22 @@ export class ScreenSession {
         if (this.pending) throw Error('previous action unconfirmed');
         this.paused=null;
         const {v,index}=this.observe(view);
+        // Extra outlines are actionable too. Check the observed card, not a
+        // forecast or a remembered face, before offering the last slot.
+        const safeSlot=c=>{
+            if (v.tray.length!==6 || this.items.revive) return true;
+            const payout=v.collected===9 && c.face===17 && !c.reserve &&
+                Number.isInteger(c.gold) && c.gold>=1 && c.gold<=4;
+            return payout || v.tray.filter(f=>f===c.face).length===2;
+        };
         // Remembered or buried cards never get a label on a visible tile.
         this.scoreMode=null;
         const collect=scores && ((values,mode)=>{
             this.scoreMode=mode;
             v.cards.forEach((c,i)=>{
                 const j=index[i];
-                if(c.ready && j>=0) scores[sourceIndex ? sourceIndex[j] : j]=values[i]??null;
+                if(c.ready && j>=0)
+                    scores[sourceIndex ? sourceIndex[j] : j]=safeSlot(view.cards[j]) ? values[i]??null : null;
             });
         });
         const a=v.cards.some(c=>c.ready)||v.tray.length===7?this.policy.decide(v,collect):null;
@@ -199,12 +208,7 @@ export class ScreenSession {
             const c=view.cards[action];
             if (!c || c.parents.length || !c.face || v.tray.length>=7)
                 throw Error('unobserved target');
-            // Require a confirmed count and a live timer on the actual target.
-            // Stack forecasts and expired symbols cannot authorize slot seven.
-            const payout=v.collected===9 && c.face===17 && !c.reserve &&
-                Number.isInteger(c.gold) && c.gold>=1 && c.gold<=4;
-            if (v.tray.length===6 && !this.items.revive && !payout &&
-                v.tray.filter(f=>f===c.face).length!==2) {
+            if (!safeSlot(c)) {
                 this.paused=view;
                 return null;
             }
