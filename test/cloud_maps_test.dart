@@ -15,6 +15,45 @@ const day = '2026-12-25';
 final fixture = File('test/fixtures/$day.json.gz').readAsBytesSync();
 typedef Json = Map<String, dynamic>;
 
+Uint8List archive(Json data) =>
+    Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(data))));
+
+// Synthetic board with a stacked pair, a partially overlapping tile and
+// three positions far enough apart to start on the surface.
+Json compactExample() {
+  final slots = [
+    [0, 0, 1],
+    [16, 0, 0],
+    [32, 0, 0],
+    [0, 0, 1],
+    [21, 4, 0],
+    [0, 16, 0],
+  ];
+  return {
+    'version': 2,
+    'date': day,
+    'daily': {
+      'mode': 'ordinary',
+      'slots': slots,
+      'quotas': [
+        [3, 0],
+        [0, 0],
+        [3, 0]
+      ],
+      'reviewV1': {'layout': '6-1-2', 'plan': 'late'},
+    },
+    'world': {
+      'mode': 'color',
+      'slots': slots,
+      'quotas': [
+        [3, 2],
+        [3, 1]
+      ],
+      'colorSlots': [1, 2, 5],
+    },
+  };
+}
+
 Future<Json> lightningMaps(int total, int goal) {
   final data = jsonDecode(utf8.decode(gzip.decode(fixture)));
   final world = data['world'];
@@ -96,21 +135,126 @@ void main() {
     expect((await lightningMaps(15, 10))['world']['lightningAllowance'], 5);
     await expectLater(lightningMaps(12, 13), throwsFormatException);
   });
+  test('v2 reconstructs geometry and keeps quotas out of the planner',
+      () async {
+    final data = compactExample();
+    final decoded = await decodeCloudMaps(archive(data), day);
+    expect(decoded['daily']['layout'], [
+      [0, 0, true, []],
+      [16, 0, false, []],
+      [32, 0, false, []],
+      [
+        0,
+        0,
+        true,
+        [0]
+      ],
+      [
+        21,
+        4,
+        false,
+        [1]
+      ],
+      [0, 16, false, []],
+    ]);
+    expect(decoded['daily']['reviewV1'], data['daily']['reviewV1']);
+    expect(decoded['world']['colors'], [1, 2, 5]);
+    expect(
+        decoded['world'].keys, unorderedEquals(['mode', 'layout', 'colors']));
+    data['world'] = {
+      'mode': 'gold',
+      'slots': data['world']['slots'],
+      'quotas': [
+        [3, 0]
+      ],
+      'lightning': {
+        'fixed': [0, 3],
+        'random': 1,
+        'goal': 2
+      },
+    };
+    final gold = (await decodeCloudMaps(archive(data), day))['world'];
+    expect(gold['lightningAllowance'], 1);
+    expect(gold.keys,
+        unorderedEquals(['mode', 'layout', 'colors', 'lightningAllowance']));
+  });
+  test('v2 rejects broken geometry, inventory and special slots', () async {
+    for (final edit in <void Function(dynamic)>[
+      (d) => d['version'] = 3,
+      (d) => d['daily']['slots'][1][2] = 2,
+      (d) => d['daily']['slots'][0] = [1, 2, 3, 4],
+      (d) => d['daily']['slots'][0][0] = -1,
+      (d) => d['daily']['quotas'] = [
+            [3, 0]
+          ],
+      (d) => d['daily']['quotas'] = [
+            [2, 0],
+            [4, 0]
+          ],
+      (d) => d['world']['quotas'] = [
+            [3, 4],
+            [3, -1]
+          ],
+      (d) => d['world']['colorSlots'] = [1, 1, 5],
+      (d) => d['world']['colorSlots'] = [1, 2, 6],
+      (d) => d['world']['colorSlots'] = [1, 2],
+      (d) => d['world']['lightning'] = {},
+      (d) => d['world']['mode'] = 'gold',
+      for (final bolt in [
+        {
+          'fixed': [2, 2],
+          'random': 1,
+          'goal': 2
+        },
+        {
+          'fixed': [2, 6],
+          'random': 1,
+          'goal': 2
+        },
+        {
+          'fixed': [2, 4],
+          'random': -1,
+          'goal': 2
+        },
+        {
+          'fixed': [2, 4],
+          'random': 1,
+          'goal': 4
+        },
+        {
+          'fixed': [2, 4],
+          'random': 2,
+          'goal': 1
+        },
+      ])
+        (d) => d['world'] = {
+              'mode': 'gold',
+              'slots': d['daily']['slots'],
+              'quotas': [
+                [3, 0]
+              ],
+              'lightning': bolt,
+            },
+    ]) {
+      final data = compactExample();
+      edit(data);
+      await expectLater(
+          decodeCloudMaps(archive(data), day), throwsFormatException);
+    }
+  });
   testWidgets('startup, automatic retry, manual retry and the map details',
       (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(360, 590));
     final today = mapDay(DateTime.now());
-    final n = int.parse(today.substring(8));
-    final data = jsonDecode(utf8.decode(gzip.decode(fixture)));
-    data['date'] = today;
-    data['daily']['level'] = 90000 + n;
-    data['world']['level'] = 100000 + n;
+    final data = compactExample()..['date'] = today;
     var requests = 0;
     final cloud = CloudMaps(() async => throw const FileSystemException(),
         get: (uri) async {
-      if (++requests <= 5) throw const HttpException('GitHub 404');
-      return Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(data))));
+      if (++requests <= 4 || uri.host == 'api.github.com') {
+        throw const HttpException('GitHub 404');
+      }
+      return archive(data);
     });
     await tester
         .pumpWidget(MaterialApp(home: ReviewPage(grab: null, cloud: cloud)));
@@ -125,50 +269,85 @@ void main() {
     expect(find.textContaining('已匹配'), findsNothing);
     await tester.tap(find.text('云图已同步'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('276 个牌位'), findsOneWidget);
-    expect(find.textContaining('267 个牌位'), findsOneWidget);
+    expect(find.textContaining('每日挑战　普通 · 6 个牌位'), findsOneWidget);
+    expect(find.textContaining('大世界　　变色 · 6 个牌位'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
   test('GitHub base64, same-day offline cache, no stale fallback', () async {
     final requests = <Uri>[];
+    final bytes = archive(compactExample());
     final client = CloudMaps(() async => cache, get: (uri) async {
       requests.add(uri);
       if (requests.length > 1) throw const SocketException('offline');
       return utf8.encode(jsonEncode({
         'name': '$day.json.gz',
-        'size': fixture.length,
+        'size': bytes.length,
         'encoding': 'base64',
-        'content': base64Encode(fixture)
+        'content': base64Encode(bytes)
             .replaceFirstMapped(RegExp('.{60}'), (m) => '${m[0]}\n')
       }));
     });
     final result = await client.load(day);
-    expect(result?['daily']['layout'], hasLength(276));
-    expect(result?['world']['layout'], hasLength(267));
-    expect(result?['world']['colors'], hasLength(24));
+    expect(result?['daily']['layout'], hasLength(6));
+    expect(result?['world']['colors'], [1, 2, 5]);
     expect(await client.load(day), equals(result));
     expect(requests.single.toString(),
-        'https://api.github.com/repos/huanGrass/YangLeGeZhuShou-Maps/contents/2026-12-25.json.gz?ref=main');
+        'https://api.github.com/repos/huanGrass/YangLeGeZhuShou-Maps/contents/maps/2026-12-25.json.gz?ref=main');
     expect(await client.load('2026-12-26'), isNull);
     expect(requests, hasLength(3));
-    expect(await cache.readAsBytes(), fixture);
+    expect(await cache.readAsBytes(), bytes);
+  });
+  test('reads the old cache offline and never overwrites it', () async {
+    final old = File('${cache.path}.v1');
+    await old.writeAsBytes(fixture);
+    await cache.writeAsBytes([0]);
+    var requests = 0;
+    final client = CloudMaps(() async => cache,
+        legacyCache: () async => old,
+        get: (_) async {
+          requests++;
+          throw const SocketException('offline');
+        });
+    expect(await client.load(day), maps);
+    expect(requests, 0);
+    await cache.writeAsBytes(archive(compactExample()));
+    expect((await client.load(day))?['daily']['layout'], hasLength(6));
+    expect(await old.readAsBytes(), fixture);
+  });
+  test('invalid archives never trigger a request outside maps/', () async {
+    final requests = <Uri>[];
+    final client = CloudMaps(() async => cache, get: (uri) async {
+      requests.add(uri);
+      if (uri.host != 'api.github.com') return Uint8List(4);
+      return utf8.encode(jsonEncode({
+        'name': '$day.json.gz',
+        'size': fixture.length,
+        'encoding': 'base64',
+        'content': base64Encode(fixture),
+      }));
+    });
+    expect(await client.load(day), isNull);
+    expect(requests, hasLength(2));
+    expect(requests.first.path, endsWith('/contents/maps/$day.json.gz'));
+    expect(requests.last.path, endsWith('/main/maps/$day.json.gz'));
+    expect(await cache.exists(), isFalse);
   });
   test('corrupt cache and rate-limited API recover from raw', () async {
     await cache.writeAsBytes([1, 2]);
     final requests = <Uri>[];
+    final bytes = archive(compactExample());
     final client = CloudMaps(() async => cache, get: (uri) async {
       requests.add(uri);
       if (uri.host == 'api.github.com') throw const HttpException('GitHub 403');
-      return fixture;
+      return bytes;
     });
     expect(await client.load(day), isNotNull);
     expect(requests.last.toString(),
-        'https://raw.githubusercontent.com/huanGrass/YangLeGeZhuShou-Maps/main/$day.json.gz');
-    expect(await cache.readAsBytes(), fixture);
+        'https://raw.githubusercontent.com/huanGrass/YangLeGeZhuShou-Maps/main/maps/$day.json.gz');
+    expect(await cache.readAsBytes(), bytes);
   });
-  test('malformed layout, counts, dates and oversized files cannot enter cache',
-      () async {
+  test('malformed legacy cache entries are rejected', () async {
     final raw = jsonDecode(utf8.decode(gzip.decode(fixture)));
     for (final edit in <void Function(dynamic)>[
       (d) => d['version'] = 2,
@@ -183,8 +362,21 @@ void main() {
     ]) {
       final data = jsonDecode(jsonEncode(raw));
       edit(data);
-      final bytes =
-          Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(data))));
+      await expectLater(
+          decodeCloudMaps(archive(data), day), throwsFormatException);
+    }
+  });
+  test('invalid downloaded maps cannot enter the cache', () async {
+    for (final edit in <void Function(dynamic)>[
+      (d) => d['date'] = '2026-11-25',
+      (d) => d['world']['colorSlots'][0] = 96,
+      (d) => d['daily']['quotas'][0][0] = 18,
+      (d) => d['daily']['slots'][0][2] = 2,
+      (d) => d['extra'] = ' ' * 300000,
+    ]) {
+      final data = compactExample();
+      edit(data);
+      final bytes = archive(data);
       expect(
           await CloudMaps(() async => cache, get: (_) async => bytes).load(day),
           isNull);

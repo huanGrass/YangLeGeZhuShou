@@ -22,6 +22,12 @@ class Play {
             saved.length <= patternCapacity * _bytes &&
             saved.length % _bytes == 0) {
           bank = _usableSamples(saved);
+          final centered = file['centered'];
+          if (centered is List) {
+            _centered.addAll(centered
+                .whereType<int>()
+                .where((id) => id > 0 && id <= bank.length ~/ _bytes));
+          }
           // Keep every ID until the bank is full. A complete ordinary
           // observation can still disprove a suspected legacy lightning.
           _legacyBolts.addAll(_lightningSlots(bank));
@@ -46,8 +52,48 @@ class Play {
     }
   }
 
-  // Only a complete ordinary observation can protect a lookalike across
-  // restarts. Keep the optional evidence beside the pixels it describes.
+  // Upgrade a slot only once, after both ID assignment and move verification.
+  // The replacement is copy-on-write. All windows keep their original IDs.
+  Uint8List _centerPatterns(Uint8List proposed, Board b, List<int> ids) {
+    if (b.centeredFaces.isEmpty || !b.valid || b.offBoard) return proposed;
+    final plain = <int>{
+      ...b.hand,
+      for (final c in b.observed)
+        if (c['marked'] != true &&
+            !c.containsKey('gold') &&
+            (c['parents'] as List).isEmpty)
+          c['face'] as int,
+    };
+    Uint8List? updated;
+    final changed = <int>{};
+    for (final face in b.centeredFaces) {
+      if (face <= 0 || face >= ids.length || !plain.contains(face)) continue;
+      final id = ids[face];
+      if (id <= 0 || id > patternCapacity || _centered.contains(id)) continue;
+      final end = id * _bytes;
+      if (end > bank.length) {
+        _centered.add(id);
+        continue;
+      }
+      // Retirement of a suspected bolt is handled independently by mapFaces.
+      if (_legacyBolts.contains(id)) continue;
+      final old = Uint8List.sublistView(bank, end - _bytes, end);
+      final fresh =
+          Uint8List.sublistView(b.patterns, (face - 1) * _bytes, face * _bytes);
+      if (!displacedSample(old, fresh)) continue;
+      updated ??= Uint8List.fromList(proposed);
+      updated.setRange(end - _bytes, end, fresh);
+      changed.add(id);
+    }
+    // The recognizer's distance is directional at the boundary. Also check
+    // uniqueness with the repaired gallery on the reference side.
+    if (updated == null || matchPatterns(updated, updated) == null) {
+      return proposed;
+    }
+    _centered.addAll(changed);
+    return updated;
+  }
+
   void _acceptPatterns(Uint8List proposed, List<int> hand, List<Map> visible) {
     final suspects = _legacyBolts.length;
     _legacyBolts.removeWhere(
@@ -62,6 +108,7 @@ class Play {
         jsonEncode({
           'version': 1,
           'pixels': base64Encode(bank),
+          if (_centered.isNotEmpty) 'centered': _centered.toList()..sort(),
           if (confirmed.isNotEmpty) 'confirmedOrdinary': confirmed.toList()
         }));
   }
@@ -116,6 +163,7 @@ class Play {
   final bool Function(WindowKey)? isOpen;
   Uint8List bank = Uint8List(0);
   final _legacyBolts = <int>{};
+  final _centered = <int>{};
   final _games = <WindowKey, _Game>{};
   WindowKey _window = defaultWindow;
   _Game get _game => _games.putIfAbsent(_window, () => _Game(this));
@@ -159,6 +207,7 @@ class Play {
       engine.forgetWindow(defaultWindow);
       engine.pruneWindows((_) => false);
       _legacyBolts.clear();
+      _centered.clear();
       bank = Uint8List(0);
       engine.forget(_templateFile);
     } else {
@@ -661,7 +710,10 @@ class _Game {
       pending = nextPending;
       suggestion = output['item'];
       verifiedSteps = output['steps'] as int? ?? 0;
-      play._acceptPatterns(proposed, hand, visible);
+      final accepted = output['awaitingMove'] == true || output['issue'] != null
+          ? proposed
+          : play._centerPatterns(proposed, b, ids);
+      play._acceptPatterns(accepted, hand, visible);
     }
     return {
       ...output,

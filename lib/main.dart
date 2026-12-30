@@ -20,7 +20,6 @@ import 'project_link.dart';
 import 'round.dart';
 import 'planner.dart';
 import 'session.dart';
-import 'ten_openings.dart';
 import 'updates.dart';
 import 'update_dialog.dart';
 import 'window_picker.dart';
@@ -94,7 +93,6 @@ class ReviewPage extends StatefulWidget {
 
 class _ReviewState extends State<ReviewPage> {
   late final _hints = widget.hints ?? GameHints();
-  final _tenOpenings = TenOpenings(_dataFolder);
   GameWindow? _window;
   WindowAccess? _selectedAccess;
   WindowKey? _source;
@@ -107,8 +105,11 @@ class _ReviewState extends State<ReviewPage> {
           : PackageTarget.windows,
       () async => File('${(await _dataFolder()).path}/update-check.json'));
   late final _cloud = widget.cloud ??
-      CloudMaps(() async =>
-          File('${(await _dataFolder()).path}/cloud-map-v1.json.gz'));
+      CloudMaps(
+        () async => File('${(await _dataFolder()).path}/cloud-map-v2.json.gz'),
+        legacyCache: () async =>
+            File('${(await _dataFolder()).path}/cloud-map-v1.json.gz'),
+      );
   String? _syncDay;
   bool _syncing = false;
   Timer? _nextSync;
@@ -232,7 +233,7 @@ class _ReviewState extends State<ReviewPage> {
   FrameIssue? get _issue => _report?.issue;
   bool get _sharingIssue =>
       _live != null &&
-      const {'C01', 'C02', 'C04', 'C05', 'C06'}.contains(_issue?.code);
+      const {'C01', 'C02', 'C04', 'C05', 'C06', 'C07'}.contains(_issue?.code);
 
   set _issue(FrameIssue? value) {
     if (identical(value, _issue)) return;
@@ -352,14 +353,6 @@ class _ReviewState extends State<ReviewPage> {
 
   Future<Map<String, dynamic>> _plan(Board b,
       [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
-    final grid = b.ten;
-    if (grid != null) {
-      final previous = _board;
-      final route = await _tenOpenings.plan(
-          grid, previous?.window == b.window ? previous?.tenPlan : null);
-      b.tenPlan = route;
-      return b.advice = route.stats;
-    }
     // Also check on capture in case the device was asleep at midnight.
     if (_syncDay != null && _syncDay != mapDay(DateTime.now())) _syncMaps();
     return b.observed.isEmpty
@@ -434,8 +427,7 @@ class _ReviewState extends State<ReviewPage> {
     _liveId = liveId;
     _accepted = true;
     _status = result;
-    _tenOpenings.accept(b.tenPlan);
-    _betweenBoards = _intro || b.ten != null;
+    _betweenBoards = _intro;
     if (_intro) _items = {for (final name in items.keys) name: true};
     final inventory = result['inventory'];
     if (inventory is Map) _items = Map<String, bool>.from(inventory);
@@ -714,13 +706,12 @@ class _ReviewState extends State<ReviewPage> {
     _lastDiagnosis = null;
     _history.clear();
     _source = null;
-    _tenOpenings.accept(null);
     _position = null;
     _status = {};
     _items = {for (final key in items.keys) key: true};
   }
 
-  // The timed number grid and consecutive picks need quicker updates.
+  // Sample faster while following a numbered group of picks.
   void _scheduleGrabs(bool fast) {
     if (_timer?.isActive == true && fast == _fastCapture) return;
     _timer?.cancel();
@@ -838,11 +829,11 @@ class _ReviewState extends State<ReviewPage> {
       _processingBoard = b;
       FrameIssue? problem;
       Map<String, dynamic>? result;
-      if (b.valid && (b.ten != null || b.observed.isNotEmpty)) {
+      if (b.valid && b.observed.isNotEmpty) {
         try {
           // Wait before planning can update the checkpoint or gallery.
           // The service invalidates this exact scan if the animation resumes.
-          if (b.ten == null && _planner.needsExtraSettle(b, _board)) {
+          if (_planner.needsExtraSettle(b, _board)) {
             trace.enter('settle');
             final stable = await _live?.invokeMethod<bool>('boardStable', id);
             if (!_current(version) || stable != true) return null;
@@ -850,7 +841,7 @@ class _ReviewState extends State<ReviewPage> {
           trace.enter('queue');
           result = await _plan(b, const {}, trace.planning);
           if (!_current(version)) return null;
-          if (b.ten == null) b.apply(result);
+          b.apply(result);
           problem = FrameIssue.fromAdvice(b);
         } catch (e) {
           result = null;
@@ -876,7 +867,6 @@ class _ReviewState extends State<ReviewPage> {
       }
       _accept((board: b, pixels: pixels),
           liveId: id, timing: pixels != null ? trace.snapshot() : null);
-      if (b.tenPlan != null) return mobileTenHints(b.tenPlan!);
       final hints = mobileHints(b, _limit);
       return {
         ...hints,
@@ -941,7 +931,6 @@ class _ReviewState extends State<ReviewPage> {
     if (_issue != null && !_active) return '等待重新识别';
     if (_intro) return '第一关已跳过，等待第二关。';
     if (!_active) return '正在核对牌面…';
-    if (_board!.tenPlan != null) return _board!.tenPlan!.label;
     if (_board!.best == null && _board!.advice['item'] == null) {
       return _board!.advice['risk'] as String? ?? '当前没有安全选择，请核对底槽和道具。';
     }
@@ -957,9 +946,7 @@ class _ReviewState extends State<ReviewPage> {
 
   bool _readyForPlan(Board b) =>
       _stability.readyForMove &&
-      (b.ten != null ||
-          _stability.readyForAnimation ||
-          !_planner.needsExtraSettle(b, _board));
+      (_stability.readyForAnimation || !_planner.needsExtraSettle(b, _board));
 
   Future<void> _grab() async {
     if (!_monitor || _manual || _sampling != null) return;
@@ -1002,11 +989,7 @@ class _ReviewState extends State<ReviewPage> {
         return;
       }
       bool replacing = false;
-      if (b.ten == null &&
-          _multiStep &&
-          _issue == null &&
-          wasNumbered &&
-          f.pixels != null) {
+      if (_multiStep && _issue == null && wasNumbered && f.pixels != null) {
         final run = _continuing ??
             (_active && _board!.numbered.isNotEmpty
                 ? PickRun(_position!)
@@ -1176,12 +1159,11 @@ class _ReviewState extends State<ReviewPage> {
             !_active &&
             _source == sample?.board.window &&
             sample?.board.valid == true;
-        _scheduleGrabs(sample?.board.ten != null ||
-            _multiStep &&
-                _issue == null &&
-                (confirming ||
-                    _continuing != null ||
-                    _active && _board!.numbered.isNotEmpty));
+        _scheduleGrabs(_multiStep &&
+            _issue == null &&
+            (confirming ||
+                _continuing != null ||
+                _active && _board!.numbered.isNotEmpty));
       }
       if (mounted && prior != (_messageText, _issue, _board)) setState(() {});
     }
@@ -1217,7 +1199,6 @@ class _ReviewState extends State<ReviewPage> {
             ? _reauthorize
             : null,
         stats: _status,
-        tenOpeningSaved: _tenOpenings.saved,
         cloudStatus: _syncing
             ? '云图同步中'
             : _planner.cloudMaps != null

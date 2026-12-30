@@ -15,6 +15,7 @@ namespace tiles {
 constexpr int maxPatterns = 32;
 constexpr int patternSide = 16;
 using Pattern = std::array<uint8_t, patternSide * patternSide * 3>;
+enum class SampleQuality : uint8_t { unverified, restored, clear };
 struct Card {
     int x, y, size, face;
     bool reserve=false,blind=false,marked=false,bolt=false;
@@ -25,6 +26,8 @@ struct Card {
 struct Board {
     int width = 0, height = 0, trayY = 0;
     std::vector<Pattern> patterns;
+    // Frame-local evidence. A cached reference never qualifies as a fresh crop.
+    std::array<SampleQuality,maxPatterns> quality{};
     std::vector<Card> slots;
     std::vector<int> hand;
     int pitch=0;
@@ -41,9 +44,6 @@ struct Board {
     std::string error;
     // Only a diagnostic for failed scans. Never an input to matching or scoring.
     std::string theme;
-    // The number grid has no tray, hand or pattern bank. Zeroes are gaps.
-    std::string ten;
-    std::array<int,4> tenBounds{}; // left, top, width, height (without frame)
 };
 Board read(const uint8_t* rgba, int w, int h, const uint8_t* templates=nullptr,int bytes=0);
 std::string serialize(const Board&,bool offBoard=false);
@@ -57,11 +57,6 @@ API void tile_free(void* p);
 API char* tile_scan_known(const uint8_t* rgba, int32_t w, int32_t h,
                           const uint8_t* bank, int32_t bytes);
 API char* tile_scan(const uint8_t* rgba, int32_t w, int32_t h);
-
-// 160 row-major cells (0 = empty). Returns the number of inclusive
-// top-left / bottom-right index pairs written to a 160 byte output buffer.
-API int32_t tile_ten_solve(const uint8_t* digits, uint8_t* pairs, int32_t capacity);
-
 
 // Map current frame IDs to previous IDs. Unmatched symbols receive fresh IDs.
 API int32_t tile_map_faces(const uint8_t* prior, int32_t priorBytes,

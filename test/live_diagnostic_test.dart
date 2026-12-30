@@ -496,6 +496,7 @@ void main() {
       ('noBoard', 'C04', '第二关'),
       ('hiddenProjection', 'C05', '切到前台'),
       ('coveredProjection', 'C06', '屏幕共享保护'),
+      ('blurredProjection', 'C07', '屏幕共享保护'),
     ]) {
       await service.send('liveWaiting');
       await service.send('liveWarning', {
@@ -509,6 +510,11 @@ void main() {
       final issue = home(t).issue!;
       expect(issue.code, code);
       expect(issue.detail, contains(step));
+      if (cause == 'blurredProjection') {
+        expect(issue.title, contains('疑似隐私保护'));
+        expect(issue.detail, contains('重新检测'));
+        expect(Diagnostic(issue, {}, null).banner, isNot(contains('slot')));
+      }
       expect(issue.frame, isNull);
       expect(find.text('重新授权'), findsOneWidget);
       expect(find.text('保存异常截图'), findsNothing);

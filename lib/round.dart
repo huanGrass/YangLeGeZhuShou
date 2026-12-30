@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'bindings.dart';
-import 'ten.dart';
 
 typedef ScanResult = ({Board board, Uint8List? pixels});
 // Only populated on a failed gallery match. Contains 16x16 tile icons,
@@ -48,9 +47,6 @@ class Board {
         height = json['h'],
         captureWidth = captureWidth ?? json['w'],
         captureHeight = captureHeight ?? json['h'],
-        ten = json['ten'] == null
-            ? null
-            : TenGrid.read(json['ten'], json['grid']),
         left = json['left'] ?? 0,
         playWidth = json['playWidth'] ?? json['w'],
         trayWidth = json['trayWidth'] ?? 0,
@@ -76,6 +72,7 @@ class Board {
         ],
         hand = List<int>.from(json['hand']),
         patterns = _patterns(json['patterns'] ?? ''),
+        centeredFaces = Set<int>.from(json['centered'] ?? const []),
         slots = [for (final v in json['slots'] ?? const []) List<int>.from(v)],
         tiles = [for (final v in json['cards']) Tile(v)] {
     final order = json['order'];
@@ -91,8 +88,6 @@ class Board {
   final int captureWidth, captureHeight;
   final int width, height, trayY, pitch;
   bool get scaledForScan => captureWidth != width || captureHeight != height;
-  final TenGrid? ten;
-  TenPlan? tenPlan;
   final int left, playWidth, trayWidth, failedSlot, found, filled;
   final bool limited, offBoard;
   final String reason, theme;
@@ -177,11 +172,13 @@ class Board {
 
   final List<int> hand;
   final Uint8List patterns;
+  // Frame-local IDs sampled from a complete, measured card backing.
+  final Set<int> centeredFaces;
   PatternConflict? patternConflict;
   final List<List<int>> slots;
   final List<Tile> tiles;
   final String error;
-  bool get valid => error.isEmpty && (ten != null || tiles.isNotEmpty);
+  bool get valid => error.isEmpty && tiles.isNotEmpty;
   // A moving tile may cover the slot rim, a face, or the tray itself.
   // Only the display may use these frames after checking the tile pixels.
   bool get transientPickFrame =>
@@ -480,16 +477,6 @@ class Board {
   }
 
   bool sameAs(Board other) {
-    if (ten != null || other.ten != null) {
-      return valid &&
-          other.valid &&
-          window == other.window &&
-          selectedPid == other.selectedPid &&
-          width == other.width &&
-          height == other.height &&
-          ten?.bounds == other.ten?.bounds &&
-          ten?.digits == other.ten?.digits;
-    }
     // Stability is stricter than tracking a move. A resized preview must
     // refresh even when it still describes the same game position.
     if (!valid ||

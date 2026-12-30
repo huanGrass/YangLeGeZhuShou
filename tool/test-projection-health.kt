@@ -111,4 +111,19 @@ fun main() {
     advance(20000)
     check(reports.size == 2 && retries == 1 && pending.isEmpty())
     health.clear()
+
+    // A short blurred transition must not replace a launcher warning.
+    // A persistent privacy blur should offer the specific sharing checks.
+    reports.clear()
+    health.watch(ProjectionProblem.UNKNOWN)
+    advance(15000)
+    health.watch(ProjectionProblem.BLURRED)
+    advance(3000)
+    health.watch(ProjectionProblem.UNKNOWN)
+    advance(1000)
+    check(reports.single().first == "noBoard")
+    health.watch(ProjectionProblem.BLURRED)
+    advance(4000)
+    check(reports.last() == ("blurredProjection" to 23000L))
+    health.clear()
 }

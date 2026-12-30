@@ -60,54 +60,107 @@ int _total(Map counts, {required int maxFace}) {
   return sum;
 }
 
-// Only pass validated geometry and map metadata into the planner. Face IDs
-// in the publisher's counts are unrelated to the local image bank.
-Map<String, dynamic> _validate(Map data, int level) {
-  final slots = data['slots'] as List;
-  _check(data['level'] == level &&
-      slots.isNotEmpty &&
-      slots.length <= 2048 &&
-      slots.length % 3 == 0);
+// Both formats order overlapping slots from top to bottom. V2 uses that
+// order directly, including for repeated occurrences at the same point.
+List<List<Object>> _geometry(List slots, bool compact) {
+  _check(slots.isNotEmpty && slots.length <= 2048 && slots.length % 3 == 0);
   final layout = <List<Object>>[];
   var edges = 0;
   for (final slot in slots) {
-    _check(slot is List && slot.length == 4 && slot.every((v) => v is int));
-    final int x = slot[0], y = slot[1], z = slot[2], region = slot[3];
-    _check(x >= 0 &&
-        x <= 1024 &&
-        y >= 0 &&
-        y <= 1024 &&
-        z > 0 &&
-        z <= 2048 &&
-        region >= 1 &&
-        region <= 3);
+    _check(slot is List &&
+        slot.length == (compact ? 3 : 4) &&
+        slot.every((v) => v is int));
+    final int x = slot[0], y = slot[1];
+    _check(x >= 0 && x <= 1024 && y >= 0 && y <= 1024);
+    if (compact) {
+      _check(slot[2] == 0 || slot[2] == 1);
+    } else {
+      _check(slot[2] > 0 && slot[2] <= 2048 && slot[3] >= 1 && slot[3] <= 3);
+      if (layout.isNotEmpty) _check(slots[layout.length - 1][2] >= slot[2]);
+    }
     final above = <int>[];
     for (var i = 0; i < layout.length; i++) {
       final other = slots[i];
-      _check(other[2] >= z);
       if ((x - other[0]).abs() < 8 && (y - other[1]).abs() < 8) {
-        _check(other[2] > z && ++edges <= 65536);
+        _check((compact || other[2] > slot[2]) && ++edges <= 65536);
         above.add(i);
       }
     }
-    layout.add([x, y, region == 2, above]);
+    layout.add([x, y, compact ? slot[2] == 1 : slot[3] == 2, above]);
   }
-  final colors = data['colorSlots'] as List,
-      bolts = data['lightningSlots'] as List;
+  if (compact) {
+    _check(slots.any((s) => s[0] == 0) && slots.any((s) => s[1] == 0));
+  }
+  return layout;
+}
+
+// Preserve paired initial and rotating quotas in the archive. Their order
+// does not correspond to the local recognizer's discovery order.
+void _checkQuotas(dynamic quotas, int nonLightning, int rotating) {
+  _check(quotas is List && quotas.length <= 16);
+  for (final pair in quotas) {
+    _check(pair is List &&
+        pair.length == 2 &&
+        pair[0] is int &&
+        pair[1] is int &&
+        pair[0] >= 0 &&
+        pair[0] <= 2048 &&
+        pair[0] % 3 == 0 &&
+        pair[1] >= 0 &&
+        pair[1] <= pair[0]);
+    nonLightning -= pair[0] as int;
+    rotating -= pair[1] as int;
+  }
+  _check(nonLightning == 0 && rotating == 0);
+}
+
+Map<String, dynamic> _validate(Map data, {int? legacyLevel}) {
+  final compact = legacyLevel == null;
+  _check(data['slots'] is List);
+  final layout = _geometry(data['slots'], compact);
+  final List colors, bolts;
+  final int random, goal;
+  if (compact) {
+    final isGold = data['mode'] == 'gold';
+    final isColor = data['mode'] == 'color';
+    _check(data.containsKey('lightning') == isGold &&
+        data.containsKey('colorSlots') == isColor &&
+        (!isColor || data['colorSlots'] is List));
+    colors = isColor ? data['colorSlots'] : const [];
+    final lightning = data['lightning'];
+    _check(!isGold ||
+        (lightning is Map &&
+            lightning['fixed'] is List &&
+            lightning['random'] is int &&
+            lightning['goal'] is int));
+    bolts = isGold ? lightning['fixed'] : const [];
+    random = isGold ? lightning['random'] : 0;
+    goal = isGold ? lightning['goal'] : 0;
+  } else {
+    _check(data['level'] == legacyLevel);
+    colors = data['colorSlots'] as List;
+    bolts = data['lightningSlots'] as List;
+    random = data['lightningInPool'] as int;
+    goal = data['collectCount'] as int;
+  }
   final special = [...colors, ...bolts];
   _check(colors.length <= 24 &&
       special.toSet().length == special.length &&
-      special.every((i) => i is int && i >= 0 && i < slots.length));
-  final counts = data['counts'] as Map, pool = data['colorPool'] as Map;
-  _check(_total(counts, maxFace: 17) == slots.length &&
-      counts.values.every((n) => n % 3 == 0) &&
-      _total(pool, maxFace: 16) == colors.length &&
-      pool.keys.every((k) => pool[k] <= (counts[k] ?? 0)));
-  final int random = data['lightningInPool'], goal = data['collectCount'];
+      special.every((i) => i is int && i >= 0 && i < layout.length));
+  _check(random >= 0 && random <= layout.length - bolts.length);
   final gold = random + bolts.length;
-  _check(random >= 0 &&
-      gold == (counts['17'] ?? 0) &&
+  _check(gold % 3 == 0 &&
       (gold > 0 ? goal > 0 && goal <= gold && colors.isEmpty : goal == 0));
+  if (compact) {
+    _checkQuotas(data['quotas'], layout.length - gold, colors.length);
+  } else {
+    final counts = data['counts'] as Map, pool = data['colorPool'] as Map;
+    _check(_total(counts, maxFace: 17) == layout.length &&
+        counts.values.every((n) => n % 3 == 0) &&
+        _total(pool, maxFace: 16) == colors.length &&
+        pool.keys.every((k) => pool[k] <= (counts[k] ?? 0)) &&
+        gold == (counts['17'] ?? 0));
+  }
   final mode = gold > 0
       ? 'gold'
       : colors.isNotEmpty
@@ -141,8 +194,8 @@ Map<String, dynamic> _validate(Map data, int level) {
   };
 }
 
-Future<Map<String, dynamic>> decodeCloudMaps(
-    Uint8List bytes, String day) async {
+Future<Map<String, dynamic>> decodeCloudMaps(Uint8List bytes, String day,
+    {int? expectedVersion}) async {
   _check(bytes.length <= _maxArchive &&
       bytes.length > 2 &&
       bytes[0] == 0x1f &&
@@ -150,37 +203,51 @@ Future<Map<String, dynamic>> decodeCloudMaps(
   final raw = await _read(
       Stream<List<int>>.value(bytes).transform(gzip.decoder), 256 * 1024);
   final data = jsonDecode(utf8.decode(raw));
-  _check(data['version'] == 1 && data['date'] == day);
+  _check(data is Map && data['daily'] is Map && data['world'] is Map);
+  final version = data['version'];
+  _check(version is int &&
+      (version == 1 || version == 2) &&
+      (expectedVersion == null || version == expectedVersion) &&
+      data['date'] == day);
   final n = int.parse(day.substring(8));
   return {
     'date': day,
-    'daily': _validate(data['daily'], 90000 + n),
-    'world': _validate(data['world'], 100000 + n),
+    'daily':
+        _validate(data['daily'], legacyLevel: version == 1 ? 90000 + n : null),
+    'world':
+        _validate(data['world'], legacyLevel: version == 1 ? 100000 + n : null),
   };
 }
 
 class CloudMaps {
-  CloudMaps(this.cache, {this.get = _get});
+  CloudMaps(this.cache, {this.legacyCache, this.get = _get});
   final Future<File> Function() cache;
+  final Future<File> Function()? legacyCache;
   final Future<Uint8List> Function(Uri) get;
 
   // A damaged or stale cache must never mask a new download. On read-only
   // installations the verified maps still work for the current process.
   Future<Map<String, dynamic>?> load(String day) async {
     File? file;
-    try {
-      file = await cache();
-      if (await FileSystemEntity.isLink(file.path)) {
-        file = null;
-      } else if (await file.exists()) {
-        return await decodeCloudMaps(
-            await _read(file.openRead(), _maxArchive), day);
-      }
-    } catch (_) {}
+    for (final (path, writable) in [
+      (cache, true),
+      if (legacyCache != null) (legacyCache!, false),
+    ]) {
+      try {
+        final candidate = await path();
+        if (await FileSystemEntity.isLink(candidate.path)) continue;
+        if (writable) file = candidate;
+        if (await candidate.exists()) {
+          return await decodeCloudMaps(
+              await _read(candidate.openRead(), _maxArchive), day);
+        }
+      } catch (_) {}
+    }
     final name = '$day.json.gz';
+    final path = 'maps/$name';
     final api = Uri.https(
-        'api.github.com', '/repos/$_repo/contents/$name', {'ref': 'main'});
-    final raw = Uri.https('raw.githubusercontent.com', '/$_repo/main/$name');
+        'api.github.com', '/repos/$_repo/contents/$path', {'ref': 'main'});
+    final raw = Uri.https('raw.githubusercontent.com', '/$_repo/main/$path');
     for (final uri in [api, raw]) {
       try {
         var bytes = await get(uri);
@@ -191,7 +258,7 @@ class CloudMaps {
               (payload['content'] as String).replaceAll(RegExp(r'\s'), ''));
           _check(bytes.length == payload['size']);
         }
-        final maps = await decodeCloudMaps(bytes, day);
+        final maps = await decodeCloudMaps(bytes, day, expectedVersion: 2);
         if (file != null) {
           try {
             await file.parent.create(recursive: true);

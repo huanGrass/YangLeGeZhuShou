@@ -4,6 +4,7 @@ package dev.huangrass.tile_snapshot
 internal enum class ProjectionProblem(val cause: String, val hint: String) {
     NO_FRAME("noFrame", "未收到画面，请回助手重新授权"),
     BLANK("projection", "画面为空，请检查屏幕共享保护"),
+    BLURRED("blurredProjection", "共享画面模糊，疑似隐私保护"),
     COVERED("coveredProjection", "画面中部可能被遮挡，请检查共享保护"),
     HIDDEN("hiddenProjection", "共享内容不可见，请切回游戏"),
     UNKNOWN("noBoard", "未识别牌面，已进第二关请查看助手")
@@ -46,7 +47,8 @@ internal class ProjectionHealth(
             schedule(alarm, 10_000L)
         } else if (reported == ProjectionProblem.UNKNOWN && next != problem) {
             cancel(clarify)
-            if (next == ProjectionProblem.BLANK || next == ProjectionProblem.COVERED)
+            if (next == ProjectionProblem.BLANK || next == ProjectionProblem.COVERED ||
+                next == ProjectionProblem.BLURRED)
                 schedule(clarify, 4_000L)
         }
         problem = next

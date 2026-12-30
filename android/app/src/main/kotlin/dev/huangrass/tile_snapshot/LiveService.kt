@@ -628,7 +628,7 @@ class LiveService : Service() {
                             else feedback.waiting("等待牌面稳定", "画面持续变化，等待稳定")
                         }
                     } else if (version != revision && bank === refs && !boardSeen &&
-                        (serialized == "" || serialized == "blank")) {
+                        (serialized == "" || serialized == "blank" || serialized == "blurred")) {
                         // A moving non-game screen can supersede every deliver().
                         checkMissingBoard(serialized, samples)
                     }
@@ -649,17 +649,6 @@ class LiveService : Service() {
     // Use this scan's coordinates, not those of the previous recommendation.
     // Unknown frames retain the full-screen motion check.
     private fun motionArea(board: org.json.JSONObject): BoardMotion? {
-        board.optJSONArray("grid")?.let { grid ->
-            // The fuse keeps moving while the route is being calculated.
-            // Monitor the numbers and empty cells, excluding the header.
-            val area = BoardMotion(scanWidth, scanHeight, scanHeight)
-            val size = grid.getInt(2) / 10
-            for (row in 0 until 16) for (col in 0 until 10) {
-                area.tile(grid.getInt(0) + (2 * col + 1) * grid.getInt(2) / 20,
-                    grid.getInt(1) + (2 * row + 1) * grid.getInt(3) / 32, size)
-            }
-            return area
-        }
         val tray = board.getInt("trayY")
         val cards = board.getJSONArray("cards")
         if (tray !in 1 until scanHeight || cards.length() == 0) return null
@@ -741,6 +730,7 @@ class LiveService : Service() {
         fun covered(x: Int, y: Int) =
             controls?.covers(screen.sourceX(x), screen.sourceY(y)) == true
         val problem = when {
+            json == "blurred" -> ProjectionProblem.BLURRED
             json == "blank" || (samples != null &&
                 ProjectionCheck.blank(samples, scanWidth, scanHeight, ::covered)) -> ProjectionProblem.BLANK
             samples != null && ProjectionCheck.coveredCentre(samples, scanWidth, scanHeight, ::covered) ->
@@ -868,8 +858,6 @@ class LiveService : Service() {
                                 channel?.invokeMethod("liveDrawn", mapOf("id" to version,
                                     "timing" to timings(version)))
                                 feedback.waiting("正在核对牌面", issue, data["detail"] as? String)
-                            } else if (data["tenScore"] != null) {
-                                feedback.ready("合了个十 · 预计 ${data["tenScore"]} 分")
                             } else feedback.ready("已显示提示 · ${data["count"]} 张可选")
                         }
                     }

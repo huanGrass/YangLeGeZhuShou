@@ -161,10 +161,6 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         if (tip.isNotEmpty() && abs(y - tipY) < w * .05f) return true
         if (numbered.any { PickMotion.badge(x - it.x, y - it.y, it.size) }) return true
         return marks.any {
-            if (it.kind == "ten" || it.kind == "tenNext") {
-                val edge = maxOf(abs(x - it.x) - it.width / 2, abs(y - it.y) - it.height / 2)
-                return@any abs(edge + it.size * .04f) < it.size * .11f + 2
-            }
             if (it.kind == "tool") {
                 // Sample the button interior to catch dimming. The stroke and
                 // the complete arrow sweep cannot invalidate their own hint.
@@ -192,20 +188,6 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             if (m.kind == "tool" || i < skipped) continue
             val first = if (stepCount > 0) i == skipped else m.kind == "first"
             val d = m.size
-            if (m.kind == "ten" || m.kind == "tenNext") {
-                val rx = m.width / 2 - d * .04f
-                val ry = m.height / 2 - d * .04f
-                val current = m.kind == "ten"
-                rect.set(m.x - rx, m.y - ry, m.x + rx, m.y + ry)
-                paint.style = Paint.Style.STROKE
-                paint.color = dark
-                paint.strokeWidth = d * (if (current) .15f else .10f)
-                canvas.drawRoundRect(rect, d * .13f, d * .13f, paint)
-                paint.color = if (current) gold else Color.rgb(83, 238, 255)
-                paint.strokeWidth = d * (if (current) .085f else .055f)
-                canvas.drawRoundRect(rect, d * .13f, d * .13f, paint)
-                continue
-            }
             if (i < stepCount) {
                 val next = i == skipped + 1
                 val large = first || next

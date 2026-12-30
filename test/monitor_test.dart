@@ -658,7 +658,8 @@ void main() {
     final b = sample('slot').board;
     final issue = FrameIssue.describe('slot', b);
     expect(issue.title, contains('第 3 格'));
-    expect(issue.detail, contains('边框不完整'));
+    expect(issue.detail, contains('无法判断这一格是否有牌'));
+    expect(issue.action, isNot(contains('悬浮窗')));
     expect(issue.withPixels(b, Uint8List(3)).frame, isNull);
   });
   test(
@@ -699,7 +700,7 @@ void main() {
     expect(find.text('保存异常截图'), findsNothing);
     await tick(t, 2);
     expect(find.textContaining('底槽第 3 格').hitTestable(), findsOneWidget);
-    expect(find.textContaining('边框不完整'), findsOneWidget);
+    expect(find.textContaining('无法判断这一格是否有牌'), findsOneWidget);
     expect(find.text('保存异常截图').hitTestable(), findsOneWidget);
     expect(saved, isNull);
     away = true;

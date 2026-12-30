@@ -16,11 +16,13 @@ Java_dev_huangrass_tile_1snapshot_LiveService_scan(
         const auto pixels = tiles::scanPixels(source, env->GetDirectBufferCapacity(plane),
             sourceWidth, sourceHeight, stride, w, h, packed);
         if (!pixels) return nullptr;
+        // A privacy blur can leave a plausible tray or even a few false
+        // faces. Do not score, learn from or export this projection.
+        if (tiles::blurredProjection(pixels,w,h))return env->NewStringUTF("blurred");
         std::vector<uint8_t> refs(bytes);
         if (bytes) env->GetByteArrayRegion(bank, 0, bytes, reinterpret_cast<jbyte*>(refs.data()));
         if (env->ExceptionCheck()) return nullptr;
         const auto b = tiles::read(pixels, w, h, refs.data(), bytes);
-        // No board or pixel data leaves the filter for a blank projection.
         if (b.error=="blank")return env->NewStringUTF("blank");
         const bool offBoard=!b.error.empty() && !tiles::hasGameEvidence(pixels,b);
         if (offBoard && b.theme.empty())return env->NewStringUTF("");

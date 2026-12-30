@@ -9,6 +9,52 @@ const patternSide = 16;
 const patternBytes = patternSide * patternSide * 3;
 const patternCapacity = 16;
 
+// Only inspect a pair which already passed the native one-to-one match.
+// A dark horizontal rim across both margins, or a translation that more
+// than halves the interior error, is evidence for replacing an old crop.
+bool displacedSample(Uint8List old, Uint8List fresh) {
+  var rim = 0;
+  for (final x in [0, 1, 2, 13, 14, 15]) {
+    final i = x * 3;
+    if (old[i + 1] < 220 &&
+        old[i + 1] - old[i + 2] > 32 &&
+        old[i] <= old[i + 1] &&
+        fresh[i] >= 227 &&
+        fresh[i + 1] >= 237 &&
+        fresh[i + 2] >= 187) {
+      rim++;
+    }
+  }
+  if (rim == 6) return true;
+
+  int error(int offset, {bool half = false}) {
+    var sum = 0;
+    for (var y = 2; y < patternSide - 2; y++) {
+      final start = (y * patternSide + 2) * 3;
+      for (var i = start; i < start + (patternSide - 4) * 3; i++) {
+        final sample =
+            half ? (fresh[i] + fresh[i + offset]) ~/ 2 : fresh[i + offset];
+        final d = sample - old[i];
+        sum += d * d;
+      }
+    }
+    return sum;
+  }
+
+  final fixed = error(0);
+  if (fixed < 8 * 8 * (patternSide - 4) * (patternSide - 4) * 3) return false;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      if (x == 0 && y == 0) continue;
+      final offset = (y * patternSide + x) * 3;
+      if (2 * error(offset) < fixed || 2 * error(offset, half: true) < fixed) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Older scans could learn a white-backed lightning from a shaded copy.
 // This check is only for stored 16x16 samples. Require both sloping tips,
 // a wide yellow waist and clear cream margins. The outer row may be a rim.

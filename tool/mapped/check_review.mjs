@@ -6,7 +6,7 @@ import {TemplateRound} from '../../policy/screen_template.mjs';
 import {prepareShape} from '../../policy/gold_open_play.mjs';
 import {profiles} from '../../policy/review_profiles.mjs';
 import {chooseReview} from './choose_review.mjs';
-import {describe} from './calibrate.mjs';
+import {calibrationSlots,describe} from './calibrate.mjs';
 
 const sequence=Array.from({length:24},(_,i)=>[i,0,i===4?2:1]);
 const blockers=sequence.map((_,i)=>i?[i-1]:[]);
@@ -31,6 +31,16 @@ assert.equal(ordinaryPlan(session('pressure','stale')),'regular');
 const archive=sequence.map(([x,y,k],i)=>[x,y,sequence.length-i,k]);
 const geometry=()=>({slots:structuredClone(slots)});
 assert.equal(describe(archive,geometry).baseline,'regular');
+{
+    const grid=Array.from({length:45},(_,i)=>[8*(i%10),8*Math.floor(i/10),Number(i===3)]);
+    const compact={mode:'ordinary',slots:grid,quotas:Array.from({length:15},()=>[3,0])};
+    const legacy={mode:'ordinary',slots:grid.map(([x,y,b],i)=>[x,y,45-i,b+1]),
+        counts:Array(15).fill(3),colorSlots:[],lightningSlots:[]};
+    assert.deepEqual(calibrationSlots(compact,2),calibrationSlots(legacy,1));
+    assert.equal(calibrationSlots({...compact,mode:'color'},2),null);
+    assert.equal(calibrationSlots({...compact,quotas:[[45,0]]},2),null);
+    assert.throws(()=>calibrationSlots({...compact,lightning:{}},2));
+}
 assert.ok(!profiles.has(layout));
 profiles.set(layout,'rescue');
 try{

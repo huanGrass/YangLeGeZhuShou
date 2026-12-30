@@ -22,7 +22,6 @@ struct Image {
     }
 };
 struct Rect { int x,y,w,h; };
-#include "ten_vision.inc"
 // Only trim a plain black/white side rail that ends in the coloured
 // playfield. Keep source pixel coordinates for rendering and hit testing.
 int rail(const Image& im,int direction){
@@ -239,7 +238,7 @@ bool quietWoodFloor(const Image& im,Rect tr,int slot,int x,int y){
 // The tray lip rounds independently of the icons. On narrow windows even
 // two pixels shift the 16x16 patch by a cell. Measure the cream perimeter,
 // but never follow a floating icon into an adjacent slot.
-void centerSlot(const Image& im,int& x,int& y,int size){
+Rect centerSlot(const Image& im,int& x,int& y,int size){
     int radius=int(std::round(.52*size)),minHits=max(3,size/9);
     int l=radius,r=-radius,t=radius,b=-radius;
     for(int i=-radius;i<radius;++i){
@@ -256,14 +255,17 @@ void centerSlot(const Image& im,int& x,int& y,int size){
             if(i<0 || r>=i-1 || r<.36*size){l=min(l,i);r=i;}
         }else if(i<-.36*size){l=radius;r=-radius;}
     }
-    if(r-l+1<.84*size || b-t+1<.84*size || r-l+1>1.01*size || b-t+1>1.01*size)return;
+    if(r-l+1<.84*size || b-t+1<.84*size || r-l+1>1.01*size || b-t+1>1.01*size)return {};
     int dx=int(std::round((r+l+1)*.5)),dy=int(std::round((b+t+1)*.5));
-    if(max(std::abs(dx),std::abs(dy))<=.08*size){x+=dx;y+=dy;}
+    if(max(std::abs(dx),std::abs(dy))>.08*size)return {};
+    Rect box{x+l,y+t,r-l+1,b-t+1};
+    x+=dx;y+=dy;
+    return box;
 }
 
 // Sample the interior by area. Tray and board use different tile sizes.
 // Retain spatial information so e.g. two glyphs of the same color stay distinct.
-Pattern sample(const Image& im, int x, int y, int size) {
+Pattern sample(const Image& im, double x, double y, int size, int visibleTop=0) {
     Pattern p{};
     constexpr int n = patternSide;
     const double step = .86 * size / n;
@@ -274,7 +276,8 @@ Pattern sample(const Image& im, int x, int y, int size) {
             double dy = min(top+step, j+1.) - max(top, double(j));
             for(int i=int(std::floor(left)); i<left+step; ++i) {
                 double area = dy * (min(left+step, i+1.) - max(left, double(i)));
-                auto c=im.get(i,j);
+                // A verified upper tile's green foot is outside this face.
+                auto c=j<visibleTop ? Color{245,255,205} : im.get(i,j);
                 rgb[0]+=area*c.r; rgb[1]+=area*c.g; rgb[2]+=area*c.b;
             }
         }
@@ -437,9 +440,7 @@ void compensateShade(Pattern& icon,const Image& im,int x,int y,int size){
     }
 }
 // Never substitute the nearest known icon for an uncertain match.
-int identify(Board& board, const Image& im, int x, int y, int size,bool marked=false,bool faded=false) {
-    auto icon=marked?sampleMarked(im,x,y,size):sample(im,x,y,size);
-    if(faded)compensateShade(icon,im,x,y,size);
+int identify(Board& board, const Pattern& icon, SampleQuality quality=SampleQuality::unverified) {
     if(!hasDetail(icon))return 0;
     int best=uncertainLimit, second=uncertainLimit, id=0;
     for(size_t i=0;i<board.patterns.size();++i){
@@ -448,8 +449,16 @@ int identify(Board& board, const Image& im, int x, int y, int size,bool marked=f
         if(cost<best){ second=best;best=cost;id=int(i)+1; }
         else second=min(second,cost);
     }
-    if(best<sameLimit && second>=sameLimit)return id;
+    if(best<sameLimit && second>=sameLimit){
+        // A clean copy later in the same frame can supersede a covered one.
+        if(quality>board.quality[id-1]){
+            board.patterns[id-1]=icon;
+            board.quality[id-1]=quality;
+        }
+        return id;
+    }
     if(best<uncertainLimit || board.patterns.size()>=maxPatterns)return 0;
+    board.quality[board.patterns.size()]=quality;
     board.patterns.push_back(icon);
     return int(board.patterns.size());
 }
@@ -499,6 +508,22 @@ bool fourCorners(const Image& im,Rect rc,int leftDrop=0,int rightDrop=0){
     }
     return true;
 }
+
+// Measure the card backing, never the centre of mass of asymmetric artwork.
+// Keep fractional pixel centres for the crop without moving any click targets.
+int ordinaryFace(Board& board,const Image& im,Rect box,int x,int y,int size,
+                 bool faded=false,int visibleTop=0){
+    const bool square=box.w>=.87*size && box.w<=size &&
+        std::abs(box.w-box.h)<=max(1,int(.035*size));
+    const bool measured=square && !faded && (visibleTop || fourCorners(im,box));
+    auto quality=SampleQuality::unverified;
+    if(measured)quality=visibleTop ? SampleQuality::restored : SampleQuality::clear;
+    auto icon=measured ? sample(im,box.x+box.w*.5,box.y+box.h*.5,size,visibleTop)
+                       : sample(im,x,y,size);
+    if(faded)compensateShade(icon,im,x,y,size);
+    return identify(board,icon,quality);
+}
+
 // A card above can hide the upper rim. A progress message can shade it
 // instead. The cream component then ends at the correct row but its centre
 // is too low. Only restore the square when both side margins agree.
@@ -666,8 +691,6 @@ bool hasGameEvidence(const uint8_t* pixels,const Board& b){
 bool hasMiniGameLayout(const uint8_t* pixels,int w,int h){
     if(!pixels || w<300 || h<510)return false;
     const Image im{pixels,w,h};
-    Board numbers;
-    if(readTen(im,numbers))return true;
     return boardFeatures(im,tray(im).w>0,true);
 }
 
@@ -688,7 +711,7 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
     const auto trayBolts=components(im,tr.y,tr.y+tr.h,true);
     for(int i=0;i<7;i++){
         int x=tr.x+int((i+.5)*tr.w/7),y=tr.y+tr.h/2,s=tr.h;
-        centerSlot(im,x,y,s);
+        const auto box=centerSlot(im,x,y,s);
         int flat=0,rim=0,inner=0,spread=0,warm=0;
         const auto center=im.get(x,y);
         for(int j=-4;j<=4;j++)for(int k=-4;k<=4;k++){
@@ -713,7 +736,7 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
             gap=true;
             continue;
         }
-        int f=identify(b,im,x,y,s);
+        int f=ordinaryFace(b,im,box,x,y,s);
         if(gap||(rim<3&&!bolt)||!f||++counts[f]>2){
             b.failedSlot=i+1;
             return fail("slot",gap?"gap":rim<3&&!bolt?"rim":!f?"icon":"triple");
@@ -807,6 +830,7 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         if(!seam&&splitCorners(im,pair,pitch,parts))blocks.push_back(pair);
     }
     for(auto p:blocks){
+        const int visibleTop=p.y;
         const bool faded=restoreTop(im,p,pitch);
         if(std::abs(p.w-p.h)>.13*pitch || p.w<.78*pitch || p.h<.74*pitch)continue;
         int x=p.x+p.w/2,y=p.y+p.h/2;
@@ -827,7 +851,7 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         // A flying tile grows while passing through the reserve band.
         // A stationary reserve face fits inside one tray slot.
         if(reserve && size>1.05*tr.h && size>1.07*pitch)return fail("motion");
-        auto f=identify(b,im,x,y,size,false,faded);
+        auto f=ordinaryFace(b,im,p,x,y,size,faded,p.y<visibleTop && !faded ? visibleTop : 0);
         if(!f)return fail("unknown");
         for(auto c:b.cards)if(std::abs(c.x-x)<.70*pitch && std::abs(c.y-y)<.70*pitch)return fail("motion");
         b.cards.push_back({x,y,size,f});b.cards.back().reserve=reserve;
@@ -900,7 +924,6 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
             normalized[i+k]=uint8_t(std::clamp(((int(normalized[i+k])-16)*255+109)/219,0,255));
         im={normalized.data(),w,h};
     }
-    if(readTen(im,b))return b;
     const Rect tr=tray(im);
     auto original=readBoard(b,im,tr,bank,bytes);
     if(original.error.empty())return original;

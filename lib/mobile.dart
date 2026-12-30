@@ -1,38 +1,6 @@
 import 'hint_focus.dart';
 import 'round.dart';
 import 'session.dart';
-import 'ten.dart';
-
-Map<String, dynamic> mobileTenHints(TenPlan route) {
-  final grid = route.grid;
-  final boxes = route.highlights;
-  final bounds = grid.bounds;
-  return {
-    'marks': [
-      for (int i = 0; i < boxes.length; i++)
-        [
-          boxes[i].center.dx,
-          boxes[i].center.dy,
-          grid.unit,
-          '',
-          i == 0 ? 'ten' : 'tenNext',
-          boxes[i].width,
-          boxes[i].height
-        ]
-    ],
-    'watch': [
-      [
-        bounds.left.floor(),
-        bounds.top.floor(),
-        bounds.right.ceil(),
-        bounds.bottom.ceil()
-      ]
-    ],
-    'tip': route.label,
-    'tenScore': route.total,
-    'y': bounds.top - grid.unit * .94,
-  };
-}
 
 // Watch every playable tile, including unranked ones. A tap can reveal an
 // identical face in the same position, so always include the whole tray.

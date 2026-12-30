@@ -51,7 +51,17 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
     glyph(390,450,28,false);
     if(afterPick)glyph(79,920,37,true);
     else glyph(520,450,28,true);
-    if(special>=29 && special<=32){
+    if(special==33 || special==34){
+        // First vertical crop has another tile's foot over its top edge.
+        // Mode 33 has no second complete copy, mode 34 has one later.
+        fill(102,422,56,6,0x72a313);
+        fill(362,422,56,56,0);
+        if(special==34)glyph(390,600,28,false);
+    }else if(special==35){
+        // An odd-sized backing has a half-pixel centre in both axes.
+        fill(102,422,57,57,0xf6ffcd);
+        fill(123,432,15,37,0x105e62);
+    }else if(special>=29 && special<=32){
         // A collected lightning has ordinary bright corners. A similarly
         // sized yellow rectangle must remain a normal icon. Test both lips.
         fill(42,883,74,74,0xf6ffcd);
@@ -688,9 +698,9 @@ void hiddenSpecials() {
         }
     }
 }
-static void tenTests(){
-    // Synthetic sparse grid. A plain panel and a covered digit are not
-    // evidence for a playable number board.
+static void ignoreNumberGrid(){
+    // This sparse grid used to be accepted as a second game, even in a
+    // generic mini-game host. It must stay outside both capture paths.
     constexpr int w=650,h=1120;
     std::vector<uint8_t> pixels(w*h*4,255);
     auto fill=[&](int x,int y,int width,int height,int color){
@@ -701,19 +711,25 @@ static void tenTests(){
     };
     fill(0,0,w,h,0x47ba82);
     fill(62,146,525,825,0xd99540);
-    check(tiles::read(pixels.data(),w,h).ten.empty(),"plain orange panel");
     for(int i:{0,159}){
         int x=100+50*(i%10),y=184+50*(i/10);
         fill(x-18,y-18,37,37,0xfdfbee);
         fill(x-5,y-8,12,3,0);
         for(int j=3;j<16;++j)fill(x+3-int(std::round((j-3)*7./12)),y-8+j,4,1,0);
     }
-    auto read=tiles::read(pixels.data(),w,h);
-    check(read.ten=="7"+std::string(158,'0')+"7" && read.trayY==0 && read.cards.empty(),
-          "sparse number board has no tray");
-    check(tiles::hasMiniGameLayout(pixels.data(),w,h),"generic window recognizes number board");
-    fill(95,176,12,16,0xfdfbee);
-    check(tiles::read(pixels.data(),w,h).ten.empty(),"do not turn an unreadable digit into a gap");
+    const auto b=tiles::read(pixels.data(),w,h);
+    check(!b.error.empty() && b.cards.empty() && b.theme.empty() &&
+          !tiles::hasGameEvidence(pixels.data(),b),"ignore number grid on Android");
+    check(!tiles::hasMiniGameLayout(pixels.data(),w,h),"ignore number grid in generic windows");
+    auto raw=tile_scan(pixels.data(),w,h);
+    check(raw!=nullptr,"number grid scan");
+    const std::string json(raw);
+    tile_free(raw);
+    check(json.find("\"offBoard\":true")!=std::string::npos,"wait for tiles in named windows");
+}
+
+// Offline algorithm checks only. The application has no solver entry point.
+static void offlineTenTests(){
     // The three across the top would strand 9, 6, 5. All three columns work.
     ten::Grid trap{};
     trap[0]=1;trap[1]=4;trap[2]=5;
@@ -731,13 +747,9 @@ static void tenTests(){
     gaps.fill(0);
     gaps[9]=4;gaps[10]=6;gaps[19]=1;
     check(ten::enumerate(gaps,moves)==0,"no row wrap");
-    uint8_t pairs[160]{};
-    check(tile_ten_solve(gaps.data(),pairs,160)==0,"zero score without a move");
-    gaps[10]=11;
-    check(tile_ten_solve(gaps.data(),pairs,160)==-1,"reject invalid digit");
+    check(ten::live(gaps).count==0,"zero score without a move");
     gaps.fill(5);
-    check(tile_ten_solve(gaps.data(),pairs,159)==-1,"reject short output");
-    check(tile_ten_solve(gaps.data(),pairs,160)==80,"maximum route length");
+    check(ten::live(gaps).count==80,"maximum route length");
 
     // Digits only. The opening search must find its own witness, without a
     // replay or the random-repair fallback. Time the release build separately.
@@ -809,6 +821,43 @@ static void tenTests(){
     }
 }
 
+void projectionBlur() {
+    // A soft colourful field above a green strip can still trigger a
+    // first-slot error. The sharp strip and system chrome are outside the
+    // playfield and must not be treated as sharp artwork.
+    for (int w : {360, 664, 900}) {
+        const int h = w * 1954 / 900;
+        std::vector<uint8_t> pixels(w*h*4, 255);
+        auto paint = [&](int top, int bottom, int inset, int color) {
+            for (int y=top; y<bottom; ++y) for (int x=inset; x<w-inset; ++x) {
+                auto p=pixels.data()+4*(y*w+x);
+                p[0]=color>>16; p[1]=color>>8; p[2]=color;
+            }
+        };
+        const int rim=h*87/100;
+        paint(0,h,0,0xc5fa89);
+        paint(rim,rim+w/70,w/20,0x7ccd24);
+        auto blurred=[&]{return tiles::blurredProjection(pixels.data(),w,h);};
+        check(!blurred(),"uniform projection with a strip is not blur");
+        auto artwork=[&](int top,int bottom,bool sharp){
+            for(int y=top;y<bottom;++y)for(int x=w/8;x<w*7/8;++x){
+                auto p=pixels.data()+4*(y*w+x);
+                const double signal=std::sin(x*56.0/w)*std::cos(y*52.0/w);
+                p[0]=sharp?(signal>0?204:36):int(120+84*signal);
+                p[1]=156;p[2]=240-p[0];
+            }
+        };
+        artwork(h/5,h*3/10,false);
+        check(!blurred(),"one blurred patch is insufficient");
+        artwork(h/5,h*7/10,false);
+        const auto failed=tiles::read(pixels.data(),w,h);
+        check(failed.error=="slot" && failed.failedSlot==1 && failed.reason=="rim" && blurred(),
+              "projection blur takes precedence over a misleading tray failure");
+        artwork(h/5,h*7/10,true);
+        check(!blurred(),"a sharp playfield with a damaged tray retains its local diagnosis");
+    }
+}
+
 void projectionPixels() {
     std::vector<uint8_t> packed;
     // Last row ends at its last pixel. Padding must never become artwork.
@@ -844,7 +893,9 @@ void projectionPixels() {
 
 int main() {
     projectionPixels();
-    tenTests();
+    projectionBlur();
+    ignoreNumberGrid();
+    offlineTenTests();
     tintedLightning();
     narrowColorFrame();
     coveredColorFrames();
@@ -880,6 +931,27 @@ int main() {
               "align icons under an upper rim or fading shadow");
     }
     check(customScan(false,false,12).cards.size()==4,"unrelated banner stays excluded");
+    const auto clear=customScan(false,false);
+    for(int mode:{33,34}){
+        auto covered=customScan(false,false,mode);
+        check(covered.error.empty() && covered.patterns.size()==2 &&
+              covered.cards[0].y==450 && std::equal(covered.patterns[1].begin(),
+                covered.patterns[1].end(),clear.patterns[0].begin(),
+                [](int a,int b){return std::abs(a-b)<=1;}),
+              "an upper foot does not shift the sample or leave a green stripe");
+        check(covered.quality[1]==(mode==33?tiles::SampleQuality::restored:tiles::SampleQuality::clear) &&
+              (mode==33 || covered.patterns[1]==clear.patterns[0]),
+              "only a complete copy can update the gallery, even if seen second");
+        const auto json=tiles::serialize(covered);
+        check(json.find(mode==33?"\"centered\":[1]":"\"centered\":[1,2]")!=std::string::npos,
+              "export measured IDs without promoting a restored crop");
+    }
+    const auto odd=customScan(false,false,35);
+    check(odd.error.empty() && odd.patterns.size()==2 && odd.cards[0].x==130 &&
+          odd.cards[0].y==450,"fractional sample centre preserves click coordinates");
+    const auto& pixels=odd.patterns[0];
+    for(size_t i=0;i<pixels.size();i+=3)
+        check(pixels[i]==pixels[pixels.size()-3-i],"centre both axes of an odd-sized backing");
     const auto reserve=customScan(false,false,13);
     check(reserve.cards.size()==5 && reserve.cards.back().reserve,"stationary reserve");
     check(customScan(false,false,14).error=="motion","flying tile in reserve area");

@@ -8,7 +8,6 @@ import 'diagnostic.dart';
 import 'hint_focus.dart';
 import 'preview.dart';
 import 'round.dart';
-import 'ten.dart';
 
 final _show = tileLibrary.lookupFunction<
     Int32 Function(Int64, Int64, Int32, Int32, Pointer<Uint8>, Uint32),
@@ -24,49 +23,8 @@ final _stop = tileLibrary
 Future<Uint8List> drawHints(Board b, int limit, {int skip = 0}) async {
   final recorder = ui.PictureRecorder();
   final size = ui.Size(b.width.toDouble(), b.height.toDouble());
-  final canvas = ui.Canvas(recorder);
-  final route = b.tenPlan;
-  if (route != null) {
-    paintTenHints(canvas, route);
-  } else {
-    PositionMarks(b, limit, skip: skip).paint(canvas, size);
-  }
+  PositionMarks(b, limit, skip: skip).paint(ui.Canvas(recorder), size);
   return _raster(recorder.endRecording(), b.width, b.height);
-}
-
-void paintTenHints(ui.Canvas canvas, TenPlan route) {
-  final unit = route.grid.unit;
-  const ink = ui.Color(0xff092d31);
-  const gold = ui.Color(0xffffd316);
-  final paint = ui.Paint()..style = ui.PaintingStyle.stroke;
-  final boxes = route.highlights;
-  for (int i = boxes.length - 1; i >= 0; --i) {
-    final r = ui.RRect.fromRectAndRadius(
-        boxes[i].deflate(unit * .04), ui.Radius.circular(unit * .13));
-    paint.color = ink;
-    paint.strokeWidth = unit * (i == 0 ? .15 : .1);
-    canvas.drawRRect(r, paint);
-    paint.color = i == 0 ? gold : const ui.Color(0xff53eeff);
-    paint.strokeWidth = unit * (i == 0 ? .085 : .055);
-    canvas.drawRRect(r, paint);
-  }
-  final area = route.grid.bounds;
-  final text = (ui.ParagraphBuilder(ui.ParagraphStyle(maxLines: 1))
-        ..pushStyle(ui.TextStyle(
-            color: gold, fontSize: unit * .43, fontWeight: ui.FontWeight.bold))
-        ..addText(route.label))
-      .build()
-    ..layout(ui.ParagraphConstraints(width: area.width));
-  final badge = ui.Rect.fromCenter(
-      center: ui.Offset(area.center.dx, area.top - unit * .94),
-      width: text.longestLine + unit * .6,
-      height: text.height + unit * .22);
-  canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(badge, ui.Radius.circular(unit * .23)),
-      ui.Paint()..color = ink);
-  canvas.drawParagraph(
-      text, ui.Offset(badge.left + unit * .3, badge.top + unit * .11));
-  text.dispose();
 }
 
 Future<Uint8List> _raster(ui.Picture picture, int width, int height) async {
@@ -246,9 +204,7 @@ class GameHints {
         frame.height != board.height ||
         board.advice['intro'] == true ||
         board.advice['outOfSync'] == true ||
-        (board.tenPlan == null &&
-            board.best == null &&
-            board.advice['item'] == null)) {
+        (board.best == null && board.advice['item'] == null)) {
       clear();
       return;
     }

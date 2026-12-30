@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -52,6 +53,44 @@ inline const uint8_t* scanPixels(const uint8_t* source, int64_t capacity,
         }
     }
     return packed.data();
+}
+
+// Some protected projections preserve the layout and colours while smoothing
+// away almost every fine edge. Compare contrast at two scales across the
+// playfield, away from system bars, the floating controls and the tray.
+inline bool blurredProjection(const uint8_t* pixels, int width, int height) {
+    if (!pixels || width < 300 || width > 900 || height < 510 || height > 4096) return false;
+    const int step = std::max(2, width / 120);
+    const int nearRadius = std::max(1, width / 360);
+    const int farRadius = 2 * step;
+    int texturedBands = 0, broad = 0, sharp = 0;
+    for (int band = 0; band < 3; ++band) {
+        const int top = height * (16 + 18 * band) / 100;
+        const int bottom = height * (34 + 18 * band) / 100;
+        int samples = 0, changes = 0;
+        for (int y = top; y < bottom; y += step) {
+            for (int x = width / 8; x < width * 7 / 8; x += step) {
+                const auto p = pixels + 4 * (y * width + x);
+                auto contrast = [&](int radius) {
+                    const int dx = 4 * radius, dy = dx * width;
+                    int delta = 0;
+                    for (int c = 0; c < 3; ++c) {
+                        delta = std::max(delta, std::abs(p[c + dx] - p[c - dx]));
+                        delta = std::max(delta, std::abs(p[c + dy] - p[c - dy]));
+                    }
+                    return delta;
+                };
+                ++samples;
+                changes += contrast(farRadius) >= 60;
+                sharp += contrast(nearRadius) >= 32;
+            }
+        }
+        texturedBands += changes * 10 > samples;
+        broad += changes;
+    }
+    // A flat background, a single soft patch or a sharp board with one
+    // unreadable slot must not be diagnosed as a protected projection.
+    return texturedBands >= 2 && sharp * 20 < broad;
 }
 
 } // namespace tiles

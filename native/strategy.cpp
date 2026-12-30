@@ -1,25 +1,7 @@
 #include "tiles.h"
-#include "ten_solver.hpp"
-#include <algorithm>
-#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
-
-int32_t tile_ten_solve(const uint8_t* digits,uint8_t* pairs,int32_t capacity){
-    if(!digits || !pairs || capacity<160)return -1;
-    ten::Grid grid;
-    for(int i=0;i<160;++i){
-        if(digits[i]>9)return -1;
-        grid[i]=digits[i];
-    }
-    const auto route=ten::live(grid);
-    for(int i=0;i<route.count;++i){
-        pairs[2*i]=uint8_t(route.steps[i].first);
-        pairs[2*i+1]=uint8_t(route.steps[i].last);
-    }
-    return route.count;
-}
 
 namespace tiles {
 std::string serialize(const Board& b,bool offBoard) {
@@ -41,7 +23,13 @@ std::string serialize(const Board& b,bool offBoard) {
     constexpr char hex[]="0123456789abcdef";
     for(const auto& pattern:b.patterns)
         for(auto v:pattern) out<<hex[v>>4]<<hex[v&15];
-    out<<"\",\"cards\":[";
+    out<<"\",\"centered\":[";
+    bool firstCenter=true;
+    for(size_t i=0;i<b.patterns.size();++i)if(b.quality[i]==SampleQuality::clear){
+        out<<(firstCenter?"":",")<<i+1;
+        firstCenter=false;
+    }
+    out<<"],\"cards\":[";
     for(size_t i=0;i<b.cards.size();i++){
         const auto& c=b.cards[i];
         out<<(i?",":"")<<"["<<c.x<<","<<c.y<<","<<c.size<<","<<c.face<<","<<0<<"]";
@@ -80,10 +68,6 @@ std::string serialize(const Board& b,bool offBoard) {
     for(auto& c:b.unlinked)emit(c);
     out<<"]";
     if(!b.theme.empty())out<<",\"theme\":\""<<b.theme<<"\"";
-    if(!b.ten.empty()){
-        const auto& r=b.tenBounds;
-        out<<",\"ten\":\""<<b.ten<<"\",\"grid\":["<<r[0]<<","<<r[1]<<","<<r[2]<<","<<r[3]<<"]";
-    }
     out<<",\"order\":[";
     out<<"]}";
     return out.str();

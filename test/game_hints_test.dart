@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' show Switch, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tile_snapshot/game_hints.dart';
 import 'package:tile_snapshot/main.dart';
+import 'package:tile_snapshot/mobile.dart';
 import 'package:tile_snapshot/round.dart';
 
 Board position(
@@ -35,6 +36,37 @@ Board position(
     }, client: client, capturedAt: time);
 
 void main() {
+  test('a legacy number grid clears tile hints on both platforms', () async {
+    final grid = Board({
+      'w': 344,
+      'h': 590,
+      'trayY': 0,
+      'error': '',
+      'hand': [],
+      'cards': [],
+      'ten': '5' * 160,
+      'grid': [22, 60, 300, 480],
+    }, client: 42, capturedAt: 150);
+    expect(grid.valid, isFalse);
+    expect(mobileHints(grid, 1), isEmpty);
+    expect(mobileWatchAreas(grid), isEmpty);
+
+    final sent = <Board?>[];
+    final hints = GameHints(
+        draw: (_, __) async => Uint8List(4),
+        send: (frame, _) {
+          sent.add(frame);
+          return 1;
+        });
+    final tiles = position();
+    await hints.sync(tiles, tiles, 1);
+    await hints.sync(tiles, grid, 1);
+    await hints.sync(grid, grid, 1);
+    expect(sent, [tiles, null]);
+    expect(hints.displayed, isFalse);
+    hints.close();
+  });
+
   testWidgets('normal game hints leave the area above the tray transparent',
       (tester) async {
     final b = position();

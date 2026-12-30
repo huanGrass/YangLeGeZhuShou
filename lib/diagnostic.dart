@@ -60,11 +60,11 @@ class DiagnosticHistory {
 
   void observe(Board b) {
     final a = b.advice;
-    if (a['newOpening'] == true || a['intro'] == true || b.ten != null) {
+    if (a['newOpening'] == true || a['intro'] == true) {
       clear();
     }
     final steps = a['verifiedSteps'];
-    if (steps is! int || a['intro'] == true || b.ten != null) return;
+    if (steps is! int || a['intro'] == true) return;
     if (a['outOfSync'] == true || a['awaitingMove'] == true) {
       _add('第 $steps 步后待核对 · 底槽 ${b.hand.length}/7');
       return;

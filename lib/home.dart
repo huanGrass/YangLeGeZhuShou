@@ -14,7 +14,6 @@ class AssistantHome extends StatelessWidget {
     this.showWaitingHelp = false,
     this.lastWarning,
     required this.stats,
-    this.tenOpeningSaved,
     this.cloudStatus,
     this.onCloud,
     required this.inventory,
@@ -52,7 +51,6 @@ class AssistantHome extends StatelessWidget {
   final bool showWaitingHelp;
   final String? lastWarning;
   final Map<String, dynamic> stats;
-  final Future<bool>? tenOpeningSaved;
   final String? cloudStatus;
   final VoidCallback? onCloud;
   final Map<String, bool> inventory;
@@ -416,52 +414,6 @@ class AssistantHome extends StatelessWidget {
   }
 
   Widget _stats(bool compact) {
-    if (stats['tenScore'] != null) {
-      final opening = stats['tenOpening'];
-      return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-              color: Colors.white,
-              border: Border.all(color: line),
-              borderRadius: BorderRadius.circular(18)),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            _fit(Text('合了个十 · 预计 ${stats['tenScore']} 分',
-                style: const TextStyle(
-                    fontSize: 19, fontWeight: FontWeight.w800, color: green))),
-            const Divider(height: 20, color: line),
-            _row(
-                '开局路线',
-                _fit(Row(mainAxisSize: MainAxisSize.min, children: [
-                  Text(opening == null ? '中途接入' : '可消 $opening 分',
-                      style: _value),
-                  if (opening != null && tenOpeningSaved != null)
-                    FutureBuilder<bool>(
-                        key: ObjectKey(tenOpeningSaved),
-                        future: tenOpeningSaved,
-                        builder: (context, result) => Text(
-                            switch (result.data) {
-                              true => '  ·  牌面已保存',
-                              false => '  ·  牌面保存失败',
-                              null => '  ·  正在保存牌面',
-                            },
-                            style: _meta.copyWith(
-                                color: result.data == false
-                                    ? const Color(0xffa74120)
-                                    : green))),
-                ]))),
-            const SizedBox(height: 8),
-            _row(
-                '当前进度',
-                _fit(Text(
-                    '已消 ${stats['tenEaten']} 分 · 还可消 ${stats['tenLeft']} 分',
-                    style: _value))),
-            const SizedBox(height: 8),
-            _row('剩余步数', _fit(Text('${stats['tenSteps']} 步', style: _value))),
-            const Divider(height: 20, color: line),
-            const Text('按金框拖选，蓝框预告下一组。预计分数按完整路线计算，未计入倒计时。', style: _meta),
-          ]));
-    }
     final intro = stats['intro'] == true;
     final remaining = items.keys.where((k) => inventory[k] ?? true).length;
     final hasData = !intro && stats.isNotEmpty;

@@ -210,7 +210,7 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
         // After payout the cream backing also passes the ordinary detector.
         // Keep its sample for corner matching, but remember what it represents.
         if(!marked && hit!=b.cards.end() && hit->face)boltFaces.insert(hit->face);
-        int f=marked?identify(b,im,x,sampleY,p,true):0;
+        int f=marked?identify(b,sampleMarked(im,x,sampleY,p)):0;
         if(marked && !f)return false;
         Card c{x,y,p,f};
         c.marked=marked;c.bolt=!marked;c.timer=timer;
@@ -1044,7 +1044,8 @@ void readCorners(Board& b,const Image& im,int top,int bottom,std::vector<Pattern
             if(!learned)b.patterns[c.face-1]=ref;
             // A blind-stack face may be the first complete example seen.
             // The grid position of an ordinary copy gives a better centre.
-            if(!learned && (aligned || distance(ref.data(),face.data())<18*18))face=ref;
+            if(b.quality[c.face-1]==SampleQuality::unverified && !learned &&
+               (aligned || distance(ref.data(),face.data())<18*18))face=ref;
         }
     }
     // With no ordinary copy available, a stack face can also teach
@@ -1058,6 +1059,7 @@ void readCorners(Board& b,const Image& im,int top,int bottom,std::vector<Pattern
         for(const auto& c:b.cards)if(!split(c))present.insert(c.face);
         for(const auto& c:b.cards){
             if(!split(c) || c.bolt || !c.face || c.marked || c.reserve ||
+               b.quality[c.face-1]!=SampleQuality::unverified ||
                present.count(c.face) || stored.count(c.face) ||
                std::find(b.hand.begin(),b.hand.end(),c.face)!=b.hand.end())continue;
             auto snap=[&](int u,double o){
