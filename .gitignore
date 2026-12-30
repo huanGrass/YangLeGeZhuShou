@@ -5,6 +5,7 @@
 build/
 dist/
 *.log
+startup-*.txt
 *.dll
 *.pdb
 *.exe
@@ -29,6 +30,7 @@ dist/
 /BUILD.md
 /screenshots/
 /data/tile_memory/
+/data/ten_openings/
 /experiments/
 *.iml
 android/.kotlin/

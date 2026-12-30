@@ -25,6 +25,32 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('selection shows permissions without raising a capture alert',
+      (t) async {
+    const access =
+        WindowAccess(ProcessAccess(8192, 0, 0), ProcessAccess(12288, 1, 0));
+    var checks = 0;
+    await t.pumpWidget(MaterialApp(
+        home: ReviewPage(
+            loadWindows: () async => [first, second],
+            windowAccess: (key) {
+              checks++;
+              expect(key, (handle: first.handle, pid: first.pid));
+              return access;
+            },
+            grab: (_, __) async => throw 'window')));
+    await tap(t, find.text('选择窗口'));
+    expect(checks, 0);
+    await tap(t, find.textContaining('320 × 550'));
+    final tooltip = find.byTooltip('小游戏\n${access.summary}');
+    expect(tooltip, findsOneWidget);
+    expect(find.text('C03'), findsNothing);
+    await tap(t, find.text('选择窗口'));
+    await tap(t, find.text('自动查找'));
+    expect(tooltip, findsNothing);
+    expect(checks, 1);
+  }, skip: !Platform.isWindows);
+
   testWidgets(
       'refresh, disambiguate identical titles, cancel and return to automatic',
       (t) async {
@@ -113,6 +139,8 @@ void main() {
       );
       await expectLater(
           capture(true, null, null, null, missing), throwsA('closed'));
+      expect(
+          readWindowAccess((handle: missing.handle, pid: missing.pid)), isNull);
     });
   }
 }

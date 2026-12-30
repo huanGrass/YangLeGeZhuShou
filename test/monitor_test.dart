@@ -1,10 +1,14 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tile_snapshot/diagnostic.dart';
+import 'package:tile_snapshot/engine.dart';
 import 'package:tile_snapshot/failure.dart';
 import 'package:tile_snapshot/frame_stability.dart';
+import 'package:tile_snapshot/game_window.dart';
 import 'package:tile_snapshot/main.dart';
 import 'package:tile_snapshot/home.dart';
 import 'package:tile_snapshot/round.dart';
@@ -14,7 +18,8 @@ ScanResult sample(String error,
         bool noPixels = false,
         bool offBoard = false,
         int slot = 3,
-        int client = 0}) =>
+        int client = 0,
+        int ownerPid = 0}) =>
     (
       board: Board({
         'w': 320,
@@ -34,7 +39,7 @@ ScanResult sample(String error,
             : [],
         'hand': <int>[1, 2],
         'order': [0]
-      }, client: client),
+      }, client: client, ownerPid: ownerPid),
       pixels: noPixels
           ? null
           : (Uint8List(320 * 590 * 4)
@@ -49,6 +54,140 @@ Future<void> tick(WidgetTester t, [int n = 1]) async {
 }
 
 void main() {
+  const key = (handle: 4141414, pid: 12345678);
+  const normal = ProcessAccess(8192, 0, 0);
+  const admin = ProcessAccess(12288, 1, 0);
+  const unknown = ProcessAccess(-1, -1, 5);
+  const mismatch = WindowAccess(normal, admin);
+  const denial = WindowCaptureFailure(key, mismatch, CaptureStage.print,
+      first: 5, retry: 0);
+
+  test('C03 requires both a confirmed difference and a relevant failure', () {
+    for (final pair in [
+      const WindowAccess(normal, normal),
+      const WindowAccess(admin, admin),
+      const WindowAccess(admin, normal),
+      const WindowAccess(unknown, admin),
+      const WindowAccess(normal, unknown),
+      const WindowAccess(normal, ProcessAccess(8192, 1, 0)),
+      const WindowAccess(normal, ProcessAccess(12288, 0, 0))
+    ]) {
+      final issue = FrameIssue.fromCapture(WindowCaptureFailure(
+          key, pair, CaptureStage.print,
+          first: 5, retry: 5));
+      expect(issue.code, 'C01');
+      expect(issue.detail, isNot(contains('管理员')));
+      if (!pair.assistant.known || !pair.game.known) {
+        expect(issue.captureFacts, contains('查询失败（Win32 5）'));
+      }
+      expect(
+          FrameIssue.fromCapture(
+                  WindowCaptureFailure(key, pair, CaptureStage.blank))
+              .code,
+          'C02');
+    }
+    for (final stage in CaptureStage.values) {
+      final issue =
+          FrameIssue.fromCapture(WindowCaptureFailure(key, mismatch, stage));
+      expect(
+          issue.code,
+          [CaptureStage.print, CaptureStage.blank].contains(stage)
+              ? 'C03'
+              : 'C01');
+    }
+    expect(
+        FrameIssue.fromCapture(const WindowCaptureFailure(
+                key, mismatch, CaptureStage.bounds,
+                error: 5))
+            .code,
+        'C03');
+  });
+
+  test('capture details cross the worker boundary and omit window identifiers',
+      () async {
+    await expectLater(Isolate.run<void>(() => throw denial),
+        throwsA(isA<WindowCaptureFailure>()));
+    final issue = FrameIssue.fromCapture(const WindowCaptureFailure(
+            key, mismatch, CaptureStage.blank,
+            first: -3, retry: -3))
+        .withPixels(sample('blank').board, Uint8List(320 * 590 * 4));
+    expect(issue.frame, isNull);
+    final text = Diagnostic(issue, {}, null).description;
+    expect(text, contains('C03'));
+    expect(text, contains('PrintWindow 重试画面为空'));
+    expect(text, isNot(contains('${key.pid}')));
+    expect(text, isNot(contains('${key.handle}')));
+  });
+
+  testWidgets(
+      'only sustained capture failures alert and recovery retains the record',
+      (t) async {
+    bool failed = true;
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      if (failed) throw denial;
+      return sample('',
+          noPixels: last != null, client: key.handle, ownerPid: key.pid);
+    }));
+    await t.tap(find.text('启动提示'));
+    await t.pump();
+    await tick(t, 2);
+    expect(find.text('C03'), findsNothing);
+    await tick(t, 2);
+    expect(find.text('C03'), findsOneWidget);
+    expect(find.text('游戏窗口权限高于助手'), findsOneWidget);
+    expect(find.text('保存异常截图'), findsNothing);
+    failed = false;
+    await tick(t, 3);
+    expect(t.widget<AssistantHome>(find.byType(AssistantHome)).issue, isNull);
+    expect(find.text('最近一次异常 · C03'), findsOneWidget);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+    await t.tap(find.text('查看记录'));
+    await t.pumpAndSettle();
+    final text = t.widget<SelectableText>(find.byType(SelectableText)).data!;
+    expect(text, contains('助手权限 未提升（中，RID 8192）'));
+    expect(text, contains('游戏权限 已提升（高，RID 12288）'));
+    expect(text, contains('PrintWindow 首次失败，Win32 5'));
+    expect(text, contains('PrintWindow 重试失败，未提供错误码'));
+    expect(text, isNot(contains('${key.pid}')));
+    expect(text, isNot(contains('${key.handle}')));
+  });
+
+  testWidgets('denial and blank frames accumulate only for the same owner',
+      (t) async {
+    var target = key;
+    var reads = 0;
+    await t.pumpWidget(TileApp(grab: (_, __) async {
+      if (++reads % 2 == 1) {
+        throw WindowCaptureFailure(target, mismatch, CaptureStage.print,
+            first: 5, retry: 5);
+      }
+      throw WindowCaptureFailure(target, mismatch, CaptureStage.blank,
+          first: -3,
+          retry: -3,
+          blankBoard: sample('blank',
+                  client: target.handle, ownerPid: target.pid, noPixels: true)
+              .board);
+    }));
+    await t.tap(find.text('启动提示'));
+    await t.pump();
+    await tick(t, 2);
+    target = (handle: key.handle, pid: key.pid + 1);
+    await tick(t, 3);
+    expect(find.text('C03'), findsNothing);
+    await tick(t);
+    expect(find.text('C03'), findsOneWidget);
+    await tick(t);
+    expect(find.text('C03'), findsOneWidget);
+    expect(find.text('保存异常截图'), findsNothing);
+    target = key;
+    await tick(t);
+    expect(find.text('C03'), findsNothing);
+    expect(find.text('查看记录'), findsNothing);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
   test('held frames compare the same client, error details and actual pixels',
       () {
     final gate = FrameStability();
@@ -155,6 +294,73 @@ void main() {
     expect(find.textContaining('按新局评分'), findsNothing);
     expect(find.textContaining('在游戏中重开'), findsOneWidget);
     expect(find.text('保存诊断图'), findsOneWidget);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
+  testWidgets('a recovered warning leaves only a text record for this session',
+      (t) async {
+    final clipboard = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData')
+        clipboard.add(call.arguments['text']);
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    bool left = false;
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      if (left) return sample('board', offBoard: true, noPixels: true);
+      final f = sample('', noPixels: last != null);
+      f.board.apply({'outOfSync': true, 'verifiedSteps': 37});
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 5);
+    expect(find.text('P01'), findsOneWidget);
+    expect(find.text('查看记录'), findsOneWidget);
+    left = true;
+    await tick(t, 2);
+    expect(find.text('保存诊断图'), findsNothing);
+    expect(find.text('最近一次异常 · P01'), findsOneWidget);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+    await t.tap(find.text('查看记录'));
+    await t.pumpAndSettle();
+    final record = t.widget<SelectableText>(find.byType(SelectableText)).data!;
+    expect(record, contains('第 37 步'));
+    expect(record, contains('P01'));
+    expect(record, isNot(contains('client')));
+    expect(clipboard, isEmpty);
+    await t.tap(find.text('复制文字'));
+    await t.pumpAndSettle();
+    expect(clipboard, [record]);
+    await t.tap(find.text('启动提示'));
+    await tick(t);
+    expect(find.text('查看记录'), findsNothing);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
+  testWidgets('a different capture window cannot inherit a diagnosis',
+      (t) async {
+    var client = 42;
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      if (client != 42)
+        return sample('board', offBoard: true, client: client, noPixels: true);
+      final f = sample('', client: client, noPixels: last != null);
+      f.board.apply({'outOfSync': true, 'verifiedSteps': 31});
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 5);
+    expect(find.text('查看记录'), findsOneWidget);
+    client = 51;
+    await tick(t, 3);
+    expect(find.text('查看记录'), findsNothing);
+    expect(find.textContaining('最近一次异常'), findsNothing);
     await t.tap(find.text('停止提示'));
     await t.pump();
   });

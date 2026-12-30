@@ -31,8 +31,13 @@ constexpr int K = 18;    // unknown, sixteen regular faces, lightning
 // Output only. Indices are template slots (including reserve tops), never
 // local beam indices. A skipped or pruned move has no comparable score.
 struct ReviewScores {
+    static constexpr int maxPicks = 6;
     std::array<float, R> values;
-    void clear() { values.fill(std::numeric_limits<float>::quiet_NaN()); }
+    std::array<int32_t, maxPicks> prefix;
+    void clear() {
+        values.fill(std::numeric_limits<float>::quiet_NaN());
+        prefix.fill(-1);
+    }
     void set(int site, float value) {
         if (site >= 0 && site < R) values[site] = value;
     }

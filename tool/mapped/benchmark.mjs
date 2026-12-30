@@ -7,10 +7,12 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {Worker,isMainThread,parentPort,workerData} from 'node:worker_threads';
-import {ordinaryPlans,twinPlans} from '../../policy/review_profiles.mjs';
+import {branchPlans,twinPlans} from '../../policy/review_profiles.mjs';
+import {snapshots} from './snapshot_trials.mjs';
 
 const json=path=>JSON.parse(readFileSync(path,'utf8'));
 const local=path=>pathToFileURL(resolve(path)).href;
+const itemKeys=['move_out','revive','undo','shuffle'];
 function check(ok,issue){
     if(!ok)throw Error(issue);
 }
@@ -21,10 +23,31 @@ async function main(){
         addon:{type:'string'},world:{type:'string'},game:{type:'string',default:'experiments/math-policy/game.mjs'},
         count:{type:'string'},seed:{type:'string'},out:{type:'string'},
         jobs:{type:'string',default:'1'},frames:{type:'boolean',default:false},
-        review:{type:'string'},measure:{type:'boolean',default:false}
+        review:{type:'string'},measure:{type:'boolean',default:false},snapshot:{type:'string'},mix:{type:'string'},
+        'learn-at':{type:'string'},'history-from':{type:'string'},auto:{type:'boolean'},items:{type:'string'}
     }});
     const {maps,out,world,addon,policy}=values;
-    if(values.review)check(!world && addon && (ordinaryPlans.includes(values.review)||twinPlans.includes(values.review)),
+    if(values.snapshot!==undefined)check(['first','repeat','single','multi'].includes(values.snapshot) &&
+        !values.frames && !values.review && (!world || ['first','repeat'].includes(values.snapshot)),
+        '--snapshot first|repeat|single|multi excludes --frames and --review, --world supports first and repeat');
+    if(values.auto)check(values.snapshot,'--auto requires --snapshot');
+    if(values.items!==undefined){
+        const keys=values.items==='none'?[]:values.items.split(',');
+        check(new Set(keys).size===keys.length && keys.every(k=>itemKeys.includes(k)),
+            '--items expects none or a comma-separated subset of '+itemKeys.join(','));
+        values.items=itemKeys.filter(k=>keys.includes(k));
+    }
+    if(values.mix!==undefined)check(!world && ['balanced16','uneven15'].includes(values.mix),
+        '--mix balanced16|uneven15 requires ordinary maps');
+    check((values.snapshot==='repeat')===(values['history-from']!==undefined),
+        'Use --snapshot repeat with --history-from, or omit both');
+    if(values['learn-at']!==undefined){
+        check(values.snapshot==='first' && /^\d+(,\d+)*$/.test(values['learn-at']),
+            '--learn-at expects comma-separated step counts for --snapshot first');
+        values.limits=values['learn-at'].split(',').map(Number);
+        check(values.limits.every(Number.isSafeInteger),'Invalid step limit');
+    }
+    if(values.review)check(!world && addon && (branchPlans.includes(values.review)||twinPlans.includes(values.review)),
         'Review selection requires a complete ordinary template and native reviewer');
     check(maps&&out&&values.keys&&values.seed&&values.count,'Need --maps --keys --seed --count --out');
     check(!existsSync(out),'Output already exists');
@@ -32,7 +55,8 @@ async function main(){
     check(keys.length===new Set(keys).size&&keys.every(key=>
         (world?/^[cg]\d+$/ : /^\d+$/).test(key)&&catalog[key]),'Unknown or duplicate layout');
     const [count,seed,jobs]=[values.count,values.seed,values.jobs].map(Number);
-    check([count,jobs,seed].every(Number.isSafeInteger)&&count>0&&jobs>0&&jobs<=64&&seed>=0,
+    check([count,jobs,seed].every(Number.isSafeInteger)&&count>0&&count<=0xffffffff&&
+        jobs>0&&jobs<=64&&seed>=0,
         'Invalid count, jobs or seed');
     // Refuse to silently benchmark the JavaScript fallback of a native build.
     const needsNative=readFileSync(resolve(policy,'screen_strategy.mjs'),'utf8').includes('template_review.mjs');
@@ -47,6 +71,11 @@ async function main(){
         });
         task.on('message',({key,round,result})=>{
             check(!results[key][round],'Duplicate trial');
+            // Persist rule changes so compare.py can reject mismatched trials.
+            if(values.items && values.items.length!==itemKeys.length)result.items=values.items;
+            if(values.mix)result.mix=values.mix;
+            if(values.auto)result.auto=true;
+            if(values.snapshot)result.snapshot=values.snapshot;
             results[key][round]=result;
             if(++done%512===0)console.log(out,done,Math.round((Date.now()-start)/1000)+'s');
         });
@@ -54,7 +83,7 @@ async function main(){
         task.once('exit',code=>code?fail(Error('Worker exit '+code)):ok());
     })));
     check(done===keys.length*count,'Missing trial');
-    if(addon)for(const key of keys)
+    if(addon && !['first','repeat'].includes(values.snapshot))for(const key of keys)
         check(results[key].some(r=>r.checked),'Native review did not run on '+key);
     writeFileSync(out,JSON.stringify(results),{flag:'wx'});
     for(const key of keys){
@@ -63,8 +92,10 @@ async function main(){
     }
 }
 
-function daily(game,slots){
+function daily(game,slots,mix){
     const {Game,geometry,random,shuffle}=game;
+    const kinds=mix==='balanced16'?16:15;
+    if(mix==='uneven15')check(slots.length>=90,'Need two sets of triples for uneven15');
     const board=geometry(slots.map(s=>s.slice(0,2)));
     board.slots.forEach((s,i)=>s[2]=slots[i][3]===2);
     board.order.sort((a,b)=>board.slots[a][2]-board.slots[b][2]);
@@ -72,12 +103,19 @@ function daily(game,slots){
         mode:'ordinary',template:board.slots,
         deal(id){
             const rng=random(id);
-            const symbols=shuffle(Array.from({length:15},(_,i)=>i+1),rng);
-            const faces=shuffle(Array.from(slots,(_,i)=>symbols[Math.floor(i/3)%15]),rng);
+            const symbols=shuffle(Array.from({length:kinds},(_,i)=>i+1),rng);
+            // Move one triple from each of three kinds to three others.
+            // The random permutation chooses the affected kinds per deal.
+            const faces=shuffle(Array.from(slots,(_,i)=>{
+                const group=Math.floor(i/3);
+                return symbols[mix==='uneven15' && group>=12 && group<15 ? group-12 : group%kinds];
+            }),rng);
             const state=new Game(board,faces,true,id,'linked');
+            if(workerData.items)for(const k of itemKeys)if(!workerData.items.includes(k))state.items[k]=0;
             return {
                 observe:()=>state.observe(),
                 get left(){return state.left;},
+                get undoFace(){return state.undo?.c?.face??null;},
                 step(action,view){state.step(action,view);}
             };
         }
@@ -106,6 +144,7 @@ function special(game,rules,key,fixture){
                 words:Array.from({length:4},()=>Math.floor(rng()*2**32)),
                 faces:base.map(f=>f||deck.pop()),poolSize:free.length
             });
+            if(workerData.items)for(const k of itemKeys)if(!workerData.items.includes(k))state.left[k]=0;
             state.tokens=slots.map((_,i)=>i+1);
             const roll=base.map(f=>rotating&&!!f);
             const ids=[];
@@ -141,6 +180,9 @@ function special(game,rules,key,fixture){
                     return {pitch:80,tray:state.tray.map(i=>state.faces[i]),cards,items:{...state.left}};
                 },
                 get left(){return state.active;},
+                get undoFace(){
+                    return state.history.length?state.faces[state.history.at(-1)[0]]:null;
+                },
                 step(action){
                     const before=state.active,triggers=state.triggers;
                     if(rotating&&action==='shuffle'){
@@ -172,9 +214,10 @@ async function simulate(){
     if(addon){
         const run=createRequire(import.meta.url)(resolve(addon));
         globalThis.visibleBeam=run.visibleBeam;
-        globalThis.templatePick=(map,state,output)=>{
+        globalThis.surfaceScores=run.surfaceScores;
+        globalThis.templatePick=(map,state,output,prefix)=>{
             const current=new Int32Array(state)[6];
-            const next=output?run(map,state,output):run(map,state);
+            const next=prefix?run(map,state,output,prefix):output?run(map,state,output):run(map,state);
             check(Number.isInteger(next),'Invalid native result');
             if(next!==-1){
                 checked++;
@@ -184,18 +227,42 @@ async function simulate(){
         };
     }
     const {TemplateRound}=await import(local(resolve(policy,'screen_template.mjs')));
-    const {PlayHint}=await import(local(resolve(policy,'screen_strategy.mjs')));
+    const {PlayHint,decide}=await import(local(resolve(policy,'screen_strategy.mjs')));
+    const {snapshot,limits}=workerData;
+    const histories=snapshot==='repeat'?json(workerData['history-from']):null;
+    const unmapped=snapshot==='first' || snapshot==='repeat';
     const {WorldPlan}=await import(local(resolve(policy,'screen_world.mjs')));
     const selection=review?await import(local(resolve(policy,'template_review.mjs'))):null;
     for(const key of keys){
-        const layout=extra?special(dailyRules,extra,key,catalog[key]):daily(dailyRules,catalog[key]);
+        const layout=extra?special(dailyRules,extra,key,catalog[key]):daily(dailyRules,catalog[key],workerData.mix);
         const {template,mode,colors=[],lightningAllowance}=layout;
         const size=template.length;
+        const rows=histories?.[key];
+        if(snapshot==='repeat')check(Array.isArray(rows) && rows.length>0 &&
+            rows.every(r=>Number.isSafeInteger(r?.id) && r.history?.nodes?.length),
+            'Missing first-deal records for '+key);
         const reviewV1=review?{layout:selection.layoutKey(template,80),plan:review}:null;
         check(size%3===0&&size>0,'Expected a full deck');
         for(let j=worker;j<count;j+=workers){
-            const id=seed+j+Number(world?key.slice(1):key)*37403;
-            const sim=layout.deal(id),round=new TemplateRound(template,80);
+            // Keep the first-board experiment on its own deal stream.
+            const id=seed+j+Number(world?key.slice(1):key)*(unmapped && !world?8191:37403);
+            check(Number.isSafeInteger(id),'Deal number out of range');
+            const sim=layout.deal(id);
+            if(snapshot){
+                checked=changed=0;
+                const kind=Number(key)>=100000?'world':'daily';
+                const previous=rows?.[j%rows.length];
+                // The simulator seeds its deal stream with a 32-bit word.
+                if(previous)check((previous.id>>>0)!==(id>>>0),'Need a separate first deal with saved history');
+                const at=limits?.[j%limits.length];
+                const result=snapshots(decide,sim,template,{
+                    kind,snapshot,measure,previous,at,rules:mode,auto:workerData.auto
+                });
+                if(unmapped)check(!checked,'Unexpected full-map review');
+                parentPort.postMessage({key,round:j,result:{id,...result,checked,changed}});
+                continue;
+            }
+            const round=new TemplateRound(template,80);
             const history={round,original:{cloud:{mode,lightningAllowance},world:{colors}}};
             if(reviewV1)history.original.cloud.reviewV1=reviewV1;
             let view=sim.observe();

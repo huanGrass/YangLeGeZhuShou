@@ -22,12 +22,31 @@ static DWORD owner=0;
 // model a separate assistant process so the game is eligible for the list.
 static DWORD assistant=::GetCurrentProcessId();
 static DWORD GetCurrentProcessId(){return assistant;}
+// Inject failures in the test copy only. Leave last error unset on retry.
+enum class PrintMode { normal, denied, retry, blank };
+static PrintMode printMode=PrintMode::normal;
+static HANDLE denyAccess(DWORD,BOOL,DWORD){
+    SetLastError(ERROR_ACCESS_DENIED);
+    return nullptr;
+}
+static BOOL testPrintWindow(HWND target,HDC dest,UINT flags){
+    if(printMode==PrintMode::denied || (printMode==PrintMode::retry && (flags&2))){
+        if(flags&2)SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    if(printMode==PrintMode::blank)return TRUE;
+    return ::PrintWindow(target,dest,flags);
+}
 static HWND GetForegroundWindow() {
     GUITHREADINFO info{};
     info.cbSize=sizeof(info);
     return GetGUIThreadInfo(owner,&info)?info.hwndActive:nullptr;
 }
+#define OpenProcess denyAccess
+#define PrintWindow testPrintWindow
 #include "../native/capture_win.cpp"
+#undef PrintWindow
+#undef OpenProcess
 }
 
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"FAILED line %d: %s (%lu)\n",__LINE__,#x,GetLastError());return 1;} } while(0)
@@ -75,8 +94,10 @@ static int test(const wchar_t* path){
     auto windows=reinterpret_cast<decltype(&desktopTest::tile_list_windows)>(GetProcAddress(library,"tile_list_windows"));
     auto selected=reinterpret_cast<decltype(&desktopTest::tile_capture_window)>(GetProcAddress(library,"tile_capture_window"));
     auto source=reinterpret_cast<decltype(&desktopTest::tile_capture_source)>(GetProcAddress(library,"tile_capture_source"));
+    auto checked=reinterpret_cast<decltype(&desktopTest::tile_capture_checked)>(GetProcAddress(library,"tile_capture_checked"));
+    auto accessProc=reinterpret_cast<decltype(&desktopTest::tile_window_access)>(GetProcAddress(library,"tile_window_access"));
     auto owner=reinterpret_cast<decltype(&desktopTest::tile_window_owner)>(GetProcAddress(library,"tile_window_owner"));
-    CHECK(capture && show && stop && compact && animate && windows && selected && source && owner &&
+    CHECK(capture && show && stop && compact && animate && windows && selected && source && owner && checked && accessProc &&
           GetProcAddress(library,"tile_hints_window"));
     WNDCLASSW wc{};
     wc.hInstance=GetModuleHandleW(nullptr);
@@ -101,6 +122,27 @@ static int test(const wchar_t* path){
     CHECK(!source(before.data(),int(before.size()),0,origin,0,0));
     CHECK(origin[0]==reinterpret_cast<intptr_t>(game) && !origin[1]);
     CHECK(origin[2]==GetCurrentProcessId() && owner(origin[0])==origin[2]);
+    int32_t access[6]{};
+    CHECK(accessProc(origin[0],uint32_t(origin[2]),access)==1);
+    CHECK(access[0]>0 && access[0]==access[3] && access[1]==access[4] &&
+          (access[1]==0 || access[1]==1) && !access[2] && !access[5]);
+    CHECK(!accessProc(origin[0],uint32_t(origin[2]+1),access));
+    CHECK(desktopTest::tile_window_access(origin[0],uint32_t(origin[2]),access)==1);
+    CHECK(access[0]>0 && !access[2] && access[3]==-1 && access[4]==-1 && access[5]==ERROR_ACCESS_DENIED);
+    int64_t info[7]{};
+    CHECK(!checked(before.data(),int(before.size()),0,info,0,0));
+    CHECK(info[0]==origin[0] && info[2]==origin[2] && !info[3] && info[5]==-2 && info[6]==-1);
+    using desktopTest::PrintMode;
+    desktopTest::printMode=PrintMode::denied;
+    CHECK(desktopTest::tile_capture_checked(after.data(),int(after.size()),0,info,0,0)==-3);
+    CHECK(info[0]==origin[0] && info[2]==origin[2] && info[3]==6 && info[5]==5 && info[6]==0);
+    CHECK(desktopTest::tile_capture_source(after.data(),int(after.size()),0,origin,0,0)==-3);
+    CHECK(!origin[0] && !origin[1] && !origin[2]);
+    desktopTest::printMode=PrintMode::retry;
+    CHECK(!desktopTest::tile_capture_checked(after.data(),int(after.size()),0,info,0,0));
+    CHECK(!info[3] && info[5]==5 && info[6]==-2 && after==before);
+    desktopTest::printMode=PrintMode::normal;
+    std::puts("PASS real token query, owner validation, PrintWindow denial, no stale error and successful retry");
     if(!GetForegroundWindow()){
         CHECK(capture(before.data(),int(before.size()),1,ref)==-2);
         CHECK(!capture(before.data(),int(before.size()),0,ref));
@@ -286,6 +328,14 @@ static int test(const wchar_t* path){
     CHECK(!grabPicked() && ref[0]==picked && ref[1] && after[8]==65);
     CHECK(!desktopTest::tile_capture_source(after.data(),int(after.size()),1,origin,picked,pid));
     CHECK(origin[0]==picked && origin[1] && origin[2]==pid && owner(picked)==pid);
+    desktopTest::printMode=PrintMode::denied;
+    CHECK(desktopTest::tile_capture_checked(after.data(),int(after.size()),1,info,picked,pid)==-3);
+    CHECK(info[0]==picked && info[2]==pid && info[3]==6 && info[5]==5 && info[6]==0);
+    desktopTest::printMode=PrintMode::blank;
+    CHECK(desktopTest::tile_capture_checked(after.data(),int(after.size()),1,info,picked,pid)==-3);
+    CHECK(info[0]==picked && info[2]==pid && info[3]==8 && info[5]==-3 && info[6]==-3 && !after[8]);
+    desktopTest::printMode=PrintMode::normal;
+    std::puts("PASS selected window failure and blank frame diagnostics without exposing pixels");
     CHECK(desktopTest::tile_hints_window(picked,ref[1],w,h,marks.data(),pid)==1);
     CHECK(desktopTest::tile_hints_window(picked,ref[1],w,h,marks.data(),pid+1)==0);
     CHECK(desktopTest::tile_capture_window(after.data(),int(after.size()),1,ref,picked,pid+1)==-6);
@@ -303,6 +353,9 @@ static int test(const wchar_t* path){
     ShowWindow(mini,SW_RESTORE);SetForegroundWindow(mini);pump(80);
     CHECK(!grabPicked() && ref[0]==picked);
     DestroyWindow(mini);DestroyWindow(host);
+    CHECK(!accessProc(picked,pid,access));
+    CHECK(checked(after.data(),int(after.size()),0,info,picked,pid)==-6);
+    CHECK(!info[0] && !info[2] && !info[3] && info[5]==-1 && info[6]==-1);
     CHECK(!owner(picked) && source(after.data(),int(after.size()),0,origin,picked,pid)==-6);
     CHECK(!origin[0] && !origin[1] && !origin[2]);
     CHECK(grabPicked()==-6 && !ref[0] && !ref[1]);

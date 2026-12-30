@@ -28,6 +28,32 @@ void main() {
     ...anchors
   ];
 
+  test('single picks verify positions, retries and a restart without a map',
+      () {
+    final cards = [
+      for (final (i, c) in surface.indexed) {...c, 'face': i ~/ 3 + 1}
+    ];
+    final opening = engine.evaluate(view(cards, []));
+    final first = opening['index'] as int;
+    final hand = [cards.removeAt(first)['face'] as int];
+    final shot = view(cards.reversed.toList(), hand);
+    final one = engine.evaluate(shot);
+    expect(one['expectedSteps'], 1);
+    expect(one['steps'], 1);
+    final before = engine.read(log);
+    final next = cards.length - 1 - (one['index'] as int);
+    final face = cards.removeAt(next)['face'] as int;
+    final bad = engine.evaluate(view(cards, [...hand, 15]));
+    expect(bad['outOfSync'], true);
+    expect(bad['expectedSteps'], isNull);
+    expect(engine.read(log), before);
+    engine.close();
+    final two = engine.evaluate(view(cards, [...hand, face]));
+    expect(two['restoredItems'], isNotNull);
+    expect(two['steps'], 2);
+    expect(two['expectedSteps'], 1);
+  });
+
   group('shuffle', () {
     // P01: eight of nine board tops change. The two reserve cards and
     // the five tray cards, including the pair, stay exactly where they were.
@@ -234,6 +260,135 @@ void main() {
     expect(next['inventory']['revive'], false);
     expect(next['usedItem'], isNull);
     expect(next['comparison'], isNull);
+  });
+
+  for (final restart in [false, true]) {
+    for (final extra in [0, 1]) {
+      test('delayed move-out button, restart=$restart, extra picks=$extra', () {
+        var play = Play(engine);
+        for (int i = 0; i <= 6; i++) {
+          play.analyze(
+              frame(surface.sublist(i), [for (int n = 1; n <= i; n++) n]), {});
+        }
+        const hand = [4, 5, 6, 7, 8], row = [1, 2, 3];
+        final after = surface.sublist(8);
+        final lit = frame(after, hand, reserve: row);
+        expect(play.analyze(lit, {'returned': true})['verifiedSteps'], 8);
+        expect(play.analyze(lit, {})['inventory']['move_out'], true);
+        if (restart) {
+          engine.close();
+          play = Play(engine);
+        }
+        final dim = frame(after.sublist(extra), [...hand, if (extra == 1) 9],
+            reserve: row, move: 0);
+        final corrected = play.analyze(dim, {});
+        expect(corrected['correctedTransfer'], true);
+        expect(corrected['verifiedSteps'], 8 + extra);
+        expect(corrected['inventory']['revive'], true);
+        expect(corrected['inventory']['move_out'], false);
+        expect(play.analyze(dim, {})['correctedTransfer'], isNull);
+        expect(jsonDecode(engine.read(log))['items'], corrected['inventory']);
+        engine.close();
+        final restored = Play(engine).analyze(dim, {});
+        expect(restored['inventory'], corrected['inventory']);
+        expect(restored['verifiedSteps'], 8 + extra);
+      });
+    }
+  }
+
+  for (final move in [0, 1]) {
+    test('6 to 5 across a transfer, button $move, replay and undo', () {
+      final play = Play(engine);
+      for (int i = 0; i <= 6; i++) {
+        final r = play.analyze(
+            frame(surface.sublist(i), [for (int n = 1; n <= i; n++) n]), {});
+        expect(r['verifiedSteps'], i);
+      }
+      final saved = engine.read(log);
+      final after = surface.sublist(8);
+      const hand = [4, 5, 6, 7, 8], row = [1, 2, 3];
+      for (final bad in [
+        frame(after, hand, reserve: row, move: -1),
+        frame(after, hand, reserve: [1, 2, 9], move: move),
+        frame(after, [4, 5, 6, 7, 9], reserve: row, move: move),
+        frame(surface.sublist(7), hand, reserve: row, move: move),
+        frame(after, hand, reserve: row, move: move)..buttons[1] = 0,
+      ]) {
+        final r = play.analyze(bad, {'returned': true});
+        expect(r['outOfSync'], true);
+        expect(r['inventory']['revive'], true);
+        expect(r['inventory']['move_out'], true);
+        expect(engine.read(log), saved);
+      }
+      final good = frame(after, hand, reserve: row, move: move);
+      final r = play.analyze(good, {'returned': true});
+      expect(r['usedItem'], move == 1 ? 'revive' : 'move_out');
+      expect(r['recovered'], 2);
+      expect(r['verifiedSteps'], 8);
+      expect(r['inventory']['revive'], move == 0);
+      expect(r['inventory']['move_out'], move == 1);
+      expect(play.analyze(good, {})['usedItem'], isNull);
+      engine.close();
+      final resumed = Play(engine);
+      final restored = resumed.analyze(good, {});
+      expect(restored['inventory'], r['inventory']);
+      expect(restored['verifiedSteps'], 8);
+      expect(restored['usedItem'], isNull);
+      final undo =
+          frame(surface.sublist(7), [4, 5, 6, 7], reserve: row, move: move)
+            ..buttons[1] = 0;
+      final back = resumed.analyze(undo, {});
+      expect(back['verifiedSteps'], 7);
+      expect(back['usedItem'], 'undo');
+    });
+  }
+
+  test('a full tray can miss the post-revival hand and the first pick', () {
+    final play = Play(engine);
+    for (int i = 0; i <= 7; i++) {
+      play.analyze(
+          frame(surface.sublist(i), [for (int n = 1; n <= i; n++) n]), {});
+    }
+    final r = play.analyze(
+        frame(surface.sublist(8), [4, 5, 6, 7, 8], reserve: [1, 2, 3]),
+        {'returned': true});
+    expect(r['usedItem'], 'revive');
+    expect(r['verifiedSteps'], 8);
+    expect(r['inventory']['move_out'], true);
+  });
+
+  test('a triple after a hidden revival is counted once', () {
+    final play = Play(engine);
+    const faces = [1, 2, 3, 4, 4, 6, 7, 4];
+    final tiles = [
+      for (final (i, c) in surface.indexed)
+        if (i < faces.length) {...c, 'face': faces[i]} else c,
+    ];
+    for (int i = 0; i <= 6; i++) {
+      play.analyze(frame(tiles.sublist(i), faces.take(i).toList()), {});
+    }
+    final after = frame(tiles.sublist(8), [6, 7], reserve: [1, 2, 3]);
+    final r = play.analyze(after, {'returned': true});
+    expect(r['verifiedSteps'], 8);
+    expect(r['cleared'], 3);
+    expect(r['usedItem'], 'revive');
+    expect(play.analyze(after, {})['cleared'], 3);
+  });
+
+  test('indistinguishable picks around a revival do not assign an undo target',
+      () {
+    final play = Play(engine);
+    final tiles = [...surface]..[7] = {...surface[7], 'face': 7};
+    for (int i = 0; i <= 6; i++) {
+      play.analyze(
+          frame(tiles.sublist(i), [for (int n = 1; n <= i; n++) n]), {});
+    }
+    final r = play.analyze(
+        frame(tiles.sublist(8), [4, 5, 6, 7, 7], reserve: [1, 2, 3]),
+        {'returned': true});
+    expect(r['outOfSync'], true);
+    expect(r['verifiedSteps'], 6);
+    expect(r['inventory']['revive'], true);
   });
 
   test('a confirmed single reserve layer cannot replace itself', () {

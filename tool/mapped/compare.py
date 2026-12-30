@@ -1,4 +1,4 @@
-"""Pair full-map benchmark files by layout and deal, including both payouts."""
+"""Pair benchmark files by layout, deal and, when present, the same earlier history."""
 import argparse
 import csv
 import json
@@ -21,6 +21,11 @@ class Pair(NamedTuple):
     paid_new: int | None
     bonus_old: int | None
     bonus_new: int | None
+    previous: int | None = None
+    old_prompts: int = 0
+    new_prompts: int = 0
+    old_stopped: int = 0
+    new_stopped: int = 0
 
 
 def records(path):
@@ -32,7 +37,11 @@ def records(path):
             raise ValueError(f"Invalid layout in {path}")
         for game in games:
             if (type(game["left"]) is not int or game["left"] < 0 or game["left"] % 3
-                    or type(game["id"]) is not int or game.get("miss") or not game["tape"]):
+                    or type(game["id"]) is not int or game.get("miss") or not game["tape"]
+                    or (game.get("unconfirmed") and not game["left"])
+                    or ("previous" in game and (type(game["previous"]) is not int
+                                                or (game["previous"] - game["id"]) % (1 << 32) == 0))
+                    or ("prompts" in game and (type(game["prompts"]) is not int or game["prompts"] < 1))):
                 raise ValueError(f"Invalid game in {path} on {key}")
             yield (key, game["id"]), game
 
@@ -55,15 +64,24 @@ def paired(files):
         if base.keys() != test.keys():
             raise ValueError(f"Different deals in {old} and {new}")
         for k, a in base.items():
-            if k in seen:
-                raise ValueError(f"Repeated layout and deal {k}")
-            seen.add(k)
+            # Distinct identifiers can feed the same 32-bit deal stream.
             key, seed = k
+            deal = (key, seed % (1 << 32))
+            if deal in seen:
+                raise ValueError(f"Repeated layout and deal {k}")
+            seen.add(deal)
             mode = {"c": "变色", "g": "闪电"}.get(key[0], "普通")
             b = test[k]
+            if any(a.get(setting) != b.get(setting) for setting in ("items", "mix", "auto", "snapshot")):
+                raise ValueError(f"Different trial settings for {k}")
+            for field in ("previous", "known", "learnedAt", "historyHash"):
+                if a.get(field) != b.get(field):
+                    raise ValueError(f"Different learning records for {k} ({field})")
             yield Pair(batch, mode, key, seed, a["left"], b["left"],
                        int(a["tape"] != b["tape"]), a.get("paid"), b.get("paid"),
-                       a.get("bonus"), b.get("bonus"))
+                       a.get("bonus"), b.get("bonus"), a.get("previous"),
+                       a.get("prompts", len(a["tape"])), b.get("prompts", len(b["tape"])),
+                       int(bool(a.get("unconfirmed"))), int(bool(b.get("unconfirmed"))))
 
 
 def summarize(rows):
@@ -72,20 +90,26 @@ def summarize(rows):
     new = sum(a.new == 0 for a in rows)
     won = sum(a.old > 0 == a.new for a in rows)
     lost = sum(a.new > 0 == a.old for a in rows)
-    # Layouts are fixed. Estimate the sampling variance of the difference
-    # within each layout using paired indicators that are -1, 0 or 1.
-    strata = defaultdict(list)
+    # Keep layouts fixed. Repeated deals that read the same prior count
+    # as one cluster. Independent deals are clusters of size one.
+    strata = defaultdict(lambda: defaultdict(list))
     for a in rows:
-        strata[a.key].append(int(a.new == 0) - int(a.old == 0))
+        cluster = ("prior", a.previous % (1 << 32)) if a.previous is not None else ("deal", a.seed)
+        strata[a.key][cluster].append(int(a.new == 0) - int(a.old == 0))
     delta = 100 * (new - old) / n
     low = high = None
-    if all(len(v) > 1 for v in strata.values()):
-        variance = sum((len(v) * sum(x * x for x in v) - sum(v) ** 2) / (len(v) - 1)
-                       for v in strata.values()) / n ** 2
-        half = 196 * math.sqrt(variance)
+    if all(len(groups) > 1 for groups in strata.values()):
+        variance = 0.0
+        for groups in strata.values():
+            m = len(groups)
+            center = sum(map(sum, groups.values())) / sum(map(len, groups.values()))
+            variance += m / (m - 1) * sum((sum(v) - center * len(v)) ** 2 for v in groups.values())
+        half = 196 * math.sqrt(variance) / n
         low, high = round(delta - half, 2), round(delta + half, 2)
     return [n, old, new, round(100 * old / n, 2), round(100 * new / n, 2),
-            round(delta, 2), won, lost, low, high, sum(a.different for a in rows)]
+            round(delta, 2), won, lost, low, high, sum(a.different for a in rows),
+            round(sum(a.old_prompts for a in rows) / n, 2), round(sum(a.new_prompts for a in rows) / n, 2),
+            sum(a.old_stopped for a in rows), sum(a.new_stopped for a in rows)]
 
 
 def tables(rows):
@@ -116,18 +140,19 @@ def main():
     args = parser.parse_args()
     rows = list(paired(args.pair))
     summary = list(tables(rows))
-    for batch, mode, key, n, old, new, p, q, delta, won, lost, low, high, _ in summary:
+    for batch, mode, key, n, old, new, p, q, delta, won, lost, low, high, _, ca, cb, sa, sb in summary:
         if batch == "合计":
             bounds = f" [{low:+.2f}, {high:+.2f}]" if low is not None else ""
             print(f"{mode} {key} {old}/{n} → {new}/{n} ({p:.2f}% → {q:.2f}%) "
-                  f"{delta:+.2f} pp{bounds} (+{won}, -{lost})")
+                  f"{delta:+.2f} pp{bounds} (+{won}, -{lost})  提示 {ca:.2f} → {cb:.2f}  未确认 {sa} → {sb}")
     if args.out:
         detail, totals = args.out + "-pairs.csv", args.out + "-by-map.csv"
         if Path(detail).exists() or Path(totals).exists():
             raise FileExistsError(args.out)
-        write(detail, "批次 模式 布局 发牌编号 旧剩余 新剩余 走法改变 旧领奖前剩余 新领奖前剩余 旧奖励移除 新奖励移除", rows)
+        write(detail, "批次 模式 布局 发牌编号 旧剩余 新剩余 走法改变 旧领奖前剩余 新领奖前剩余 旧奖励移除 新奖励移除 "
+              "上局发牌编号 旧提示 新提示 旧未确认 新未确认", rows)
         write(totals, "批次 模式 布局 开局 旧胜 新胜 旧胜率百分数 新胜率百分数 变化百分点 败转胜 胜转败 "
-              "区间下限 区间上限 走法改变局数", summary)
+              "区间下限 区间上限 走法改变局数 旧平均提示 新平均提示 旧未确认 新未确认", summary)
 
 
 if __name__ == "__main__":

@@ -177,19 +177,24 @@ export class ManualSession extends OpeningSession {
             this.confirm();
         }
     }
-    commitGroup(steps,item,hand) {
+    commitGroup(steps,item,hand,transferAt=steps.length) {
         // Use a verified tray path for inventory accounting. Only a proven
         // second layer can change the set of cards within the group.
         const view=this.observation.v;
-        for(const {id,card,tray,cards=view.cards} of steps){
+        for(let i=0;i<=steps.length;i++){
+            if(item && i===transferAt){
+                this.pending={v:{...view,tray:hand},a:item};
+                this.confirm();
+            }
+            if(i===steps.length)break;
+            const {id,card,tray,cards=view.cards}=steps[i];
             this.pending={v:{...view,tray,cards},a:id,card};
             this.confirm();
         }
-        if(item){
-            this.pending={v:{...view,tray:hand},a:item};
-            this.confirm();
-        }
-        this.resume(null,false);
+        // Only the unique post-transfer path proves the last undo target.
+        const last=transferAt<steps.length && this.lastPick;
+        this.resume(last ? {id:last.id,face:last.card.face} : null,false);
+        if(last)this.lastPick=last;
         this.world.colors.previous=null;
     }
 }
@@ -215,7 +220,7 @@ export class HintSession {
                 Math.max(Math.abs(c.x-top.x),Math.abs(c.y-top.y))<.85*pitch));
     }
 
-    project(input,pick=null,item=null) {
+    project(input,pick=null,item=null,surface=null) {
         const {round,session}=this;
         const pitch=session.pitch;
         const restored=item==='undo' ? session.lastPick.card : null;
@@ -224,7 +229,7 @@ export class HintSession {
             const taken=new Set(round.taken);
             if (pick && !pick.reserve) taken.add(pick.slot);
             if (restored && !restored.reserve) taken.delete(restored.slot);
-            frame=round.project({...input,pitch},taken);
+            frame=round.project({...input,pitch},taken,surface);
         } else {
             frame={view:input,index:input.cards.map((_,i)=>i)};
         }
@@ -262,6 +267,49 @@ export class HintSession {
         return frame;
     }
 
+    // After a confirmed payout an unmeasured stack may skip one site.
+    // Require a straight run of confirmed picks, a stationary background
+    // and the exact two-step displacement already checked by mappedStack.
+    paidStackJump(input,from,to) {
+        const {goldMap:map,remaining,pitch}=this.session;
+        if(!map?.after || map.startedComplete || !remaining.path || !this.history?.file ||
+           this.frame.reading || this.frame.passive || input.pendingShuffle || input.returned ||
+           input.reviveUncertain || input.confirmPick!=null || input.colorFaces?.length ||
+           !Number.isFinite(input.pitch) || Math.abs(input.pitch-pitch)>.02*pitch ||
+           !from.face || from.marked || to.marked || from.gold || to.gold)return false;
+        const prior=this.frame.view, old=tops(prior), now=tops(input);
+        if(old.length!==now.length || input.tray.length>=7 ||
+           Object.keys(prior.items).some(k=>!!prior.items[k]!==!!input.items[k]))return false;
+        const at=(a,x,y)=>Math.max(Math.abs(a.x-x),Math.abs(a.y-y))<.025*pitch;
+        const rest=new Set(now);
+        rest.delete(to);
+        let anchors=0;
+        for(const c of old){
+            if(c===from)continue;
+            const peers=[...rest].filter(n=>!!n.reserve===!!c.reserve && !!n.blind===!!c.blind &&
+                n.face===c.face && at(n,c.x,c.y));
+            if(peers.length!==1)return false;
+            rest.delete(peers[0]);
+            if(!c.blind && !c.reserve)anchors++;
+        }
+        if(rest.size || anchors<2)return false;
+
+        // Use observed picks only. A predicted path or the previous hint
+        // cannot establish the axis, its direction or the skipped layer.
+        const u=Math.round((to.x-from.x)*4/pitch), v=Math.round((to.y-from.y)*4/pitch);
+        const step=(c,k)=>at(c,from.x+k*u*pitch/8,from.y+k*v*pitch/8);
+        let expected=-2;
+        for(const c of map.taken){
+            if(!c.blind || c.reserve)continue;
+            if(step(c,0) || step(c,1) || step(c,2))return false;
+            if(!step(c,-2) && !step(c,-1))continue;
+            const dir=directionOf(c);
+            if(!step(c,expected) || (dir && (dir[0]!==u || dir[1]!==v)))return false;
+            expected++;
+        }
+        return expected===0;
+    }
+
     // A template can explicitly stack two tiles at the same site, or leave
     // a gap. Require exact support from the next layer, without overriding
     // measured motion, a reserve transfer, or another plausible source.
@@ -286,7 +334,8 @@ export class HintSession {
             // After the lightning payout a middle tile may be gone. Require a
             // visible jump along the original stack in its original direction.
             const r=this.session.remaining;
-            if(!jump || !this.paid || !r?.template)return null;
+            if(!jump || !this.paid || !r)return null;
+            if(!r.template)return this.paidStackJump(input,card,n) ? frame : null;
             const live=c=>(r.buckets.get(r.locate(c))??[]).filter(j=>r.live[j]);
             const high=live(card),low=live(n);
             if(high.length!==1 || low.length!==1 || !r.shape.blockers[low[0]].includes(high[0]))return null;
@@ -294,6 +343,26 @@ export class HintSession {
             if(!mid?.some(j=>r.shape.blockers[j].includes(high[0]) && r.shape.blockers[low[0]].includes(j)))return null;
         }
         return frame;
+    }
+
+    // The exact tray and reserve were matched before entering this path.
+    // Also require physical evidence of the target leaving the surface.
+    // Stack slides, same-face replacements and recolouring still need the
+    // independent disambiguation in transition().
+    expectedPick(input,step) {
+        const [{card:value,index}]=step.path;
+        const old=tops(this.frame.view), now=tops(input), pitch=this.session.pitch;
+        if(this.frame.view.cards[index]!==value || depthOf(value)>1)return null;
+        if(step.tray.length<this.frame.view.tray.length && this.session.mayChangeColor &&
+           (this.session.world?.colors.faces.size || old.some(c=>c.marked)))return null;
+        if(now.some(n=>n.face===value.face && (value.reserve ?
+            n.reserve && Math.round(n.x/pitch)===Math.round(value.x/pitch) :
+            !n.reserve && Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.35*pitch)))return null;
+        const frame=this.project(input,value,null,step.surface);
+        if(!frame)return null;
+        const {motion,drift}=stackMotion(old,now,pitch);
+        if([...motion.values()].includes('moving'))return null;
+        return steadyStacks({frame,card:{index,value},hand:step.tray},input,drift);
     }
 
     transition(input) {
@@ -490,6 +559,21 @@ export class HintSession {
         const {frame,card,item,hand,gap}=change;
         const s=this.session;
         const previous=this.frame?.view;
+        // A delayed button can disambiguate a transfer on a quiet frame
+        // or together with a verified +1 board pick. Neither tray change
+        // can include a second transfer. A triple would be ambiguous.
+        const sameTransfer=this.possibleMoveOut && previous && !item && !gap &&
+            !input.reviveOverride && same(reserve(previous),reserve(input)) &&
+            (card ? !card.value.reserve && input.tray.length===previous.tray.length+1 :
+                same(previous.tray,input.tray));
+        const correctedTransfer=sameTransfer && input.spent?.length===1 &&
+            input.spent[0]==='move_out' && input.items.move_out===false;
+        if(correctedTransfer){
+            input.items={...input.items,revive:true};
+            stamp=observationKey(input);
+        }
+        this.possibleMoveOut=!!change.possibleMoveOut ||
+            !!(sameTransfer && !card && !input.spent?.length && input.items.move_out && !input.items.revive);
         const undo=item==='undo' ? s.lastPick.card : null;
         if (!this.matched && !this.steps && !card && !item && (input.undoFace || input.pendingShuffle)) {
             // A segment may start just after a missed action. Zero cannot be
@@ -498,7 +582,7 @@ export class HintSession {
             s.resume(previous,input.pendingShuffle);
         }
         if(gap){
-            s.commitGroup(gap,item,hand);
+            s.commitGroup(gap,item,hand,change.transferAt);
             this.steps+=gap.length;
             this.beforePick=this.picked=null;
             if(this.history)this.history.grouped=true;
@@ -536,6 +620,9 @@ export class HintSession {
             steps:this.steps,cleared:s.cleared,recalled:s.recalled,usedItem:item,
             recovered:gap?.length??0
         };
-        return this.result;
+        // The match describes this transition only. Duplicate captures
+        // return the cached recommendation without reporting another pick.
+        if(correctedTransfer)return {...this.result,correctedTransfer:true};
+        return change.expectedSteps ? {...this.result,expectedSteps:change.expectedSteps} : this.result;
     }
 }

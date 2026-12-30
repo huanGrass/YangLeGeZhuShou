@@ -13,7 +13,7 @@ export 'round.dart' show ScanResult;
 
 const maxInput = 24 * 1024 * 1024;
 const _limit = 48 * 1024 * 1024;
-const _originBytes = 3 * 8;
+const _originBytes = 7 * 8;
 final _scan = tileLibrary.lookupFunction<
     Pointer<Uint8> Function(
         Pointer<Uint8>, Int32, Int32, Pointer<Uint8>, Int32),
@@ -22,7 +22,64 @@ final _scan = tileLibrary.lookupFunction<
 final _capture = tileLibrary.lookupFunction<
     Int32 Function(Pointer<Uint8>, Int32, Int32, Pointer<Int64>, Int64, Uint32),
     int Function(Pointer<Uint8>, int, int, Pointer<Int64>, int,
-        int)>('tile_capture_source');
+        int)>('tile_capture_checked');
+
+// Keep the order in sync with captureSource in native/capture_win.cpp.
+enum CaptureStage {
+  none('取图'),
+  hung('窗口未响应'),
+  bounds('GetClientRect'),
+  context('CreateCompatibleDC'),
+  bitmap('CreateDIBSection'),
+  select('SelectObject'),
+  print('PrintWindow 未返回画面'),
+  resized('取图时窗口发生变化'),
+  blank('返回黑屏或白屏');
+
+  const CaptureStage(this.label);
+  final String label;
+}
+
+class WindowCaptureFailure implements Exception {
+  const WindowCaptureFailure(this.window, this.access, this.stage,
+      {this.error = 0, this.first = -1, this.retry = -1, this.blankBoard});
+  final WindowKey window;
+  final WindowAccess access;
+  final CaptureStage stage;
+  final int error, first, retry;
+  final Board? blankBoard;
+
+  bool get possiblePermissionIssue =>
+      access.gameIsHigher &&
+      (stage == CaptureStage.print ||
+          stage == CaptureStage.blank ||
+          stage == CaptureStage.bounds && error == 5);
+
+  String get facts {
+    String result(int value) => switch (value) {
+          -3 => '画面为空',
+          -2 => '返回画面',
+          0 => '失败，未提供错误码',
+          _ => '失败，Win32 $value',
+        };
+    return [
+      access.summary,
+      '取图阶段 ${stage.label}${error == 0 ? "" : "（Win32 $error）"}',
+      if (first != -1) 'PrintWindow 首次${result(first)}',
+      if (retry != -1) 'PrintWindow 重试${result(retry)}',
+    ].join('\n');
+  }
+}
+
+Never _captureFailure(Pointer<Int64> origin, bool selected, [Board? blank]) {
+  final key = (handle: origin[0], pid: origin[2]);
+  final access = readWindowAccess(key);
+  if (access == null) throw selected ? 'closed' : 'window';
+  throw WindowCaptureFailure(key, access,
+      blank == null ? CaptureStage.values[origin[3]] : CaptureStage.blank,
+      error: origin[4], first: origin[5], retry: origin[6], blankBoard: blank);
+}
+
 Board _read(Pointer<Uint8> input, int w, int h, Uint8List? bank,
     {Pointer<Int64>? origin, int selectedPid = 0}) {
   Pointer<Uint8> refs = nullptr;
@@ -74,11 +131,11 @@ Future<ScanResult> capture(bool automatic, Board? last,
         final origin = (p + (_limit - _originBytes)).cast<Int64>();
         final code = _capture(p, _limit - _originBytes, automatic ? 1 : 0,
             origin, window?.handle ?? 0, window?.pid ?? 0);
+        if (code == -3) _captureFailure(origin, window != null);
         if (code != 0)
           throw const {
                 -1: 'window',
                 -2: 'focus',
-                -3: 'grab',
                 -4: 'size',
                 -5: 'waiting',
                 -6: 'closed'
@@ -105,6 +162,8 @@ Future<ScanResult> capture(bool automatic, Board? last,
               ownerPid: origin[2],
               selectedPid: window?.pid ?? 0);
         }
+        if (board.error == 'blank')
+          _captureFailure(origin, window != null, board);
         // A persistent failure already has a full-resolution sample in memory.
         final duplicate = savedFailure != null
             ? savedFailure.matchesSavedFailure(
@@ -123,8 +182,8 @@ Future<ScanResult> capture(bool automatic, Board? last,
 
 Future<ui.Image> render(ScanResult frame) {
   final c = Completer<ui.Image>();
-  ui.decodeImageFromPixels(frame.pixels!, frame.board.width, frame.board.height,
-      ui.PixelFormat.rgba8888, c.complete);
+  ui.decodeImageFromPixels(frame.pixels!, frame.board.captureWidth,
+      frame.board.captureHeight, ui.PixelFormat.rgba8888, c.complete);
   return c.future;
 }
 

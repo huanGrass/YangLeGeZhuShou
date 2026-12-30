@@ -54,6 +54,23 @@ add_subdirectory("runner")
 add_subdirectory("../native" "${CMAKE_CURRENT_BINARY_DIR}/tiles")
 add_dependencies(${BINARY_NAME} tiles)
 
+# Hash the inputs before compiling the runner. At this point Flutter has
+# produced its immutable assets, and no user's data directory is involved.
+file(STRINGS "${CMAKE_SOURCE_DIR}/../pubspec.yaml" VERSION_LINE REGEX "^version: ")
+string(REGEX REPLACE "^version: +" "" STARTUP_BUILD "${VERSION_LINE}")
+set(STARTUP_DIR "${CMAKE_BINARY_DIR}/startup/$<CONFIG>")
+add_custom_target(startup_files
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${STARTUP_DIR}"
+  COMMAND powershell.exe -NoProfile -NonInteractive -File
+    "${CMAKE_SOURCE_DIR}/../tool/startup-files.ps1" -Configuration "$<CONFIG>"
+    -Output "${STARTUP_DIR}/startup_files.inc" -Build "${STARTUP_BUILD}"
+    -TilesDll "$<TARGET_FILE:tiles>" -FlutterDll "${FLUTTER_LIBRARY}"
+    -Assets "${PROJECT_BUILD_DIR}/flutter_assets" -Icu "${FLUTTER_ICU_DATA_FILE}"
+    -Aot "${AOT_LIBRARY}"
+  VERBATIM)
+add_dependencies(startup_files flutter_assemble tiles)
+add_dependencies(${BINARY_NAME} startup_files)
+
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.

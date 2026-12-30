@@ -34,6 +34,7 @@ struct Options {
     int width = 28, steps = 14, forced = -1;
     bool transfer = false, guard = false;
     enum class Style { Standard, Opening, Narrow } style = Style::Standard;
+    const PileOpening::Branches* branches = nullptr;
     float cover = -2, debt = -.72f, pay = -48;
     bool late, tail, focus, reserve;
 };
@@ -123,7 +124,7 @@ struct Desk {
         if (!r) return false;
         std::fill(load, load + g.n, 1);
         PileOpening plan;
-        if (opt.style == Options::Style::Opening) plan.inspect(p);
+        if (opt.style == Options::Style::Opening) plan.inspect(p, opt.branches);
         int main = 0;
         p.live.reverse([&](int i) {
             auto& s = g.slot[i];
@@ -220,11 +221,14 @@ struct Desk {
 };
 
 constexpr int MAXBEAM = 48;
+// Only the opening search retains the first few local indices of its
+// winning route. The ordinary simulations never consult this field.
+using OpeningPrefix = std::array<u8, ReviewScores::maxPicks>;
 struct Cursor {
     Bits got, tops;
     u32 one, two, solo, duo, key;
     u8 stock[K];
-
+    OpeningPrefix prefix;
     int load, first;
     bool parked;
     float sum;
@@ -236,6 +240,7 @@ struct PlanTag {
 };
 struct Pick {
     PlanTag path[64];
+    OpeningPrefix prefix;
     float ceil[3];
 
     float best[64];
@@ -453,7 +458,14 @@ struct Beam {
                     } else {
                         pick.best[first] = std::max(value, pick.best[first]);
                     }
+                    auto remember = [&](OpeningPrefix& dest) {
+                        if constexpr (style == Options::Style::Opening) {
+                            dest = s.prefix;
+                            if (step < ReviewScores::maxPicks) dest[step] = u8(i);
+                        }
+                    };
                     if (value > pick.score) {
+                        remember(pick.prefix);
                         pick.score = value;
                         pick.chosen = first;
                         pick.layers = step + 1;
@@ -471,6 +483,7 @@ struct Beam {
                         key[k] = stamp + pos;
                     }
                     auto& h = out[pos];
+                    remember(h.prefix);
                     h.got = got;
                     h.tops = ready;
                     h.one = one;
@@ -537,6 +550,13 @@ inline int fallback(const Desk& d, const Public& p, const Options& opt, Beam& be
             report->clear();
             for (int j = 0; j < d.r; j++)
                 if (pick.best[j] > -1e20f && legal(j)) report->set(d.t[j].site, pick.best[j]);
+            if (opt.branches && opt.style == Options::Style::Opening) {
+                for (int k = 0; k < std::min(ReviewScores::maxPicks, pick.layers); k++) {
+                    const auto& tile = d.t[pick.prefix[k]];
+                    if (!tile.ready || tile.stored || p.g->slot[tile.site].blind) break;
+                    report->prefix[k] = tile.site;
+                }
+            }
         }
         return d.t[pick.chosen].site;
     };

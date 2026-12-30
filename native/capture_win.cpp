@@ -27,6 +27,29 @@ DWORD windowPid(HWND h){
     if(h)GetWindowThreadProcessId(h,&pid);
     return pid;
 }
+// Three words per process: integrity RID, elevation (0/1), query error.
+// Only query the selected window or the exact owner of a failed capture.
+// No token contents, account identifiers or process paths leave this call.
+void processAccess(HANDLE process, int32_t* out){
+    HANDLE token=nullptr;
+    if(!OpenProcessToken(process,TOKEN_QUERY,&token)){
+        out[2]=int32_t(GetLastError());
+        return;
+    }
+    alignas(TOKEN_MANDATORY_LABEL) BYTE data[sizeof(TOKEN_MANDATORY_LABEL)+SECURITY_MAX_SID_SIZE]{};
+    TOKEN_ELEVATION elevation{};
+    DWORD bytes=0;
+    if(GetTokenInformation(token,TokenIntegrityLevel,data,sizeof(data),&bytes)){
+        auto sid=reinterpret_cast<TOKEN_MANDATORY_LABEL*>(data)->Label.Sid;
+        if(IsValidSid(sid) && *GetSidSubAuthorityCount(sid)>0)
+            out[0]=int32_t(*GetSidSubAuthority(sid,*GetSidSubAuthorityCount(sid)-1));
+        else out[2]=ERROR_INVALID_SID;
+    }else out[2]=int32_t(GetLastError());
+    if(GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&bytes))
+        out[1]=elevation.TokenIsElevated?1:0;
+    else if(!out[2])out[2]=int32_t(GetLastError());
+    CloseHandle(token);
+}
 // Only enumerate metadata on request. Titles need not be unique or match
 // the automatic recognizer. A selection binds the HWND and its owner PID.
 struct WindowEntry {
@@ -110,10 +133,25 @@ API uint32_t tile_window_owner(int64_t handle){
     return windowPid(reinterpret_cast<HWND>(static_cast<intptr_t>(handle)));
 }
 
+API int32_t tile_window_access(int64_t handle,uint32_t pid,int32_t* out){
+    HWND win=reinterpret_cast<HWND>(static_cast<intptr_t>(handle));
+    if(!out || !pid || windowPid(win)!=pid)return 0;
+    out[0]=out[1]=out[3]=out[4]=-1;
+    out[2]=out[5]=0;
+    processAccess(GetCurrentProcess(),out);
+    HANDLE game=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(game){
+        processAccess(game,out+3);
+        CloseHandle(game);
+    }else out[5]=int32_t(GetLastError());
+    return windowPid(win)==pid?1:0;
+}
+
 // Return the owner observed during capture, including in automatic mode.
 // A later HWND lookup could already refer to a different process.
-API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
-                               int64_t* origin,int64_t handle,uint32_t selectedPid) {
+static int32_t captureSource(uint8_t* out,int32_t capacity,int32_t automatic,
+                             int64_t* origin,int64_t handle,uint32_t selectedPid,
+                             int64_t* detail) {
     ClientPixels dpi;
     if(origin)origin[0]=origin[1]=origin[2]=0;
     HWND win=reinterpret_cast<HWND>(static_cast<intptr_t>(handle));
@@ -130,15 +168,28 @@ API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
         return windowPid(win)==pid && (selected?selectable(win,pid):clientType(win)==type)
             && (!automatic || inFocus(win));
     };
+    // See CaptureStage in engine.dart. Preserve the original three-word
+    // ABI for older callers, which expect a zero origin on any error.
+    auto failed=[&](int stage,DWORD error=0){
+        if(!current())return -2;
+        if(detail){
+            origin[0]=reinterpret_cast<intptr_t>(win);
+            origin[2]=pid;
+            detail[0]=stage;
+            detail[1]=error;
+        }
+        return -3;
+    };
     const auto started=GetTickCount64();
     const bool foreground=automatic && GetForegroundWindow()==win;
     RECT r{};
-    if(IsHungAppWindow(win)||!GetClientRect(win,&r))return -3;
+    if(IsHungAppWindow(win))return failed(1);
+    if(!GetClientRect(win,&r))return failed(2,GetLastError());
     int w=r.right,h=r.bottom;
     if(selected && (w<300 || h<510))return -4;
     if(!out || w<1||h<1||w>8192||h>8192||int64_t(w)*h*4+8>capacity)return -4;
     HDC dc=CreateCompatibleDC(nullptr);
-    if(!dc)return -3;
+    if(!dc)return failed(3);
     BITMAPINFO info{};
     auto& header=info.bmiHeader;
     header.biSize=sizeof(header);
@@ -146,28 +197,39 @@ API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
     header.biPlanes=1; header.biBitCount=32; header.biCompression=BI_RGB;
     void* bits=nullptr;
     HBITMAP img=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
-    if(!img){DeleteDC(dc);return -3;}
+    if(!img){
+        const auto error=GetLastError();
+        DeleteDC(dc);
+        return failed(4,error);
+    }
     auto prev=SelectObject(dc,img);
+    if(!prev){DeleteObject(img);DeleteDC(dc);return failed(5);}
     const size_t bytes=size_t(w)*h*4;
-    std::memset(bits,0,bytes);
-    bool ok=prev && PrintWindow(win,dc,PW_CLIENTONLY|2);
-    GdiFlush();
     // Some GDI windows ignore PW_RENDERFULLCONTENT. Retry client-only
     // printing on a blank surface, always using the same target HWND.
     auto pixels=static_cast<const DWORD*>(bits);
-    bool blank=true;
-    // The title bar can still be drawn above a black or white game surface.
-    for(int y=h/5; y<4*h/5 && blank; y+=8)
-        for(int x=w/10;x<9*w/10 && blank;x+=8){
-            auto rgb=pixels[y*w+x]&0x00ffffff;
-            blank=rgb==0||rgb==0x00ffffff;
-        }
-    if((!ok||blank) && prev && current()){
+    bool blank=false;
+    auto print=[&](UINT flags,int attempt){
         std::memset(bits,0,bytes);
-        ok=PrintWindow(win,dc,PW_CLIENTONLY);
+        // PrintWindow need not supply an error. Never attribute a stale
+        // GetLastError value or an error from GdiFlush to the target.
+        SetLastError(ERROR_SUCCESS);
+        const bool ok=PrintWindow(win,dc,flags)!=FALSE;
+        const DWORD error=ok?0:GetLastError();
         GdiFlush();
-    }
+        blank=ok;
+        for(int y=h/5; y<4*h/5 && blank; y+=8)
+            for(int x=w/10;x<9*w/10 && blank;x+=8){
+                auto rgb=pixels[y*w+x]&0x00ffffff;
+                blank=rgb==0||rgb==0x00ffffff;
+            }
+        if(detail)detail[2+attempt]=ok?(blank?-3LL:-2LL):int64_t(error);
+        return ok;
+    };
+    bool ok=print(PW_CLIENTONLY|2,0);
+    if((!ok||blank) && current())ok=print(PW_CLIENTONLY,1);
     RECT after{};
+    const bool printed=ok;
     ok=ok && current() && GetClientRect(win,&after) && after.right==w && after.bottom==h;
     if(ok) {
         auto p=static_cast<const uint8_t*>(bits);
@@ -178,11 +240,12 @@ API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
     }
     if(prev) SelectObject(dc,prev);
     DeleteObject(img); DeleteDC(dc);
-    if(!ok)return current()?-3:-2;
+    if(!ok)return failed(printed?7:6);
     // Manual picks and generic mini-game hosts can display unrelated content.
     // Keep it out of the planner, templates, and screenshot export.
     if(type!=Client::named && !tiles::hasMiniGameLayout(out+8,w,h)){
         std::memset(out,0,bytes+8);
+        if(detail && blank)return failed(8);
         return -5;
     }
     if(origin){
@@ -191,6 +254,20 @@ API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
         origin[2]=pid;
     }
     return 0;
+}
+
+// Three origin words plus stage, system error and two PrintWindow results.
+API int32_t tile_capture_checked(uint8_t* out,int32_t capacity,int32_t automatic,
+                                int64_t* info,int64_t handle,uint32_t selectedPid){
+    if(!info)return -4;
+    info[3]=info[4]=0;
+    info[5]=info[6]=-1;
+    return captureSource(out,capacity,automatic,info,handle,selectedPid,info+3);
+}
+
+API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
+                               int64_t* origin,int64_t handle,uint32_t selectedPid){
+    return captureSource(out,capacity,automatic,origin,handle,selectedPid,nullptr);
 }
 
 // Older callers reserve only two words for the origin.

@@ -1,8 +1,16 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'bindings.dart';
+import 'ten.dart';
 
 typedef ScanResult = ({Board board, Uint8List? pixels});
+// Only populated on a failed gallery match. Contains 16x16 tile icons,
+// never pixels from outside the recognized board.
+typedef PatternConflict = ({
+  String cause,
+  Uint8List gallery,
+  List<int> faces,
+});
 typedef WindowKey = ({int handle, int pid});
 const defaultWindow = (handle: 0, pid: 0);
 
@@ -32,10 +40,17 @@ class Board {
       {this.client = 0,
       this.capturedAt = 0,
       this.selectedPid = 0,
+      int? captureWidth,
+      int? captureHeight,
       int? ownerPid})
       : ownerPid = ownerPid ?? selectedPid,
         width = json['w'],
         height = json['h'],
+        captureWidth = captureWidth ?? json['w'],
+        captureHeight = captureHeight ?? json['h'],
+        ten = json['ten'] == null
+            ? null
+            : TenGrid.read(json['ten'], json['grid']),
         left = json['left'] ?? 0,
         playWidth = json['playWidth'] ?? json['w'],
         trayWidth = json['trayWidth'] ?? 0,
@@ -71,7 +86,13 @@ class Board {
   // Selection mode may change without changing the game. Two windows of
   // the same mini-game process may also have identical titles and sizes.
   WindowKey get window => (handle: client, pid: ownerPid);
+  // The saved pixels can be larger than the scan. All board geometry stays
+  // in the recognizer's coordinate system, even for delayed diagnostics.
+  final int captureWidth, captureHeight;
   final int width, height, trayY, pitch;
+  bool get scaledForScan => captureWidth != width || captureHeight != height;
+  final TenGrid? ten;
+  TenPlan? tenPlan;
   final int left, playWidth, trayWidth, failedSlot, found, filled;
   final bool limited, offBoard;
   final String reason, theme;
@@ -84,6 +105,9 @@ class Board {
   Map<String, dynamic> advice = {};
   List<int> _numbered = const [];
   List<int> get numbered => _numbered;
+  // Indices refer to this screenshot. Labels stay in the original group.
+  int get pickOffset => numbered.isEmpty ? 0 : advice['pickOffset'] ?? 0;
+  int get groupLength => pickOffset + numbered.length;
   int? _pick;
   int? _validPick(Object? index) =>
       index is int && index >= 0 && index < tiles.length ? index : null;
@@ -116,16 +140,22 @@ class Board {
   // ranking. Reject the entire group if any position cannot be displayed.
   List<int> _checkedPicks(Map<String, dynamic> result) {
     final picks = result['multiPick'];
+    final offset = result['pickOffset'] ?? 0;
+    final continued = result['scoreMode'] == 'sequence';
     if (_pick == null ||
         picks is! List ||
-        picks.length < 2 ||
-        picks.length > 6 ||
+        offset is! int ||
+        offset < 0 ||
+        offset > 0 && !continued ||
+        picks.isEmpty ||
+        offset + picks.length < 2 ||
+        offset + picks.length > 6 ||
         picks.first != _pick ||
         result['profile'] != 'ordinary' ||
         result['complete'] != true ||
         result['risk'] != null ||
         result['awaitingMove'] == true ||
-        result['scoreMode'] != 'beam') return const [];
+        !continued && result['scoreMode'] != 'beam') return const [];
     final indices = <int>[];
     for (final value in picks) {
       final i = _validPick(value);
@@ -147,10 +177,11 @@ class Board {
 
   final List<int> hand;
   final Uint8List patterns;
+  PatternConflict? patternConflict;
   final List<List<int>> slots;
   final List<Tile> tiles;
   final String error;
-  bool get valid => error.isEmpty && tiles.isNotEmpty;
+  bool get valid => error.isEmpty && (ten != null || tiles.isNotEmpty);
   // A moving tile may cover the slot rim, a face, or the tray itself.
   // Only the display may use these frames after checking the tile pixels.
   bool get transientPickFrame =>
@@ -224,9 +255,23 @@ class Board {
 
   Tile? get best => _pick == null ? null : tiles[_pick!];
 
-  // Display only. The planner will independently verify a settled frame.
-  // A different removal, tray, window or scale retires the entire overlay.
-  int pickedPrefix(Board prior, {bool allowFalling = false}) {
+  // A strict prefix never includes a covered site beyond an intact target.
+  int pickedPrefix(Board prior,
+      {bool allowFalling = false, bool requireTray = false}) {
+    final read = pickReading(prior, allowFalling: allowFalling);
+    if (read == null ||
+        read.extra != 0 ||
+        read.missing == prior.numbered.length ||
+        (!allowFalling || requireTray) && !read.settled) return 0;
+    return read.missing;
+  }
+
+  // Display only. Missing faces can include the tile under a flying card.
+  // Keep the contiguous prefix, other obscured faces and the tray evidence
+  // separate. Only the planner commits a move from a settled screenshot.
+  ({int missing, int extra, int arrived, bool settled})? pickReading(
+      Board prior,
+      {required bool allowFalling}) {
     if (prior.numbered.isEmpty ||
         window != prior.window ||
         selectedPid != prior.selectedPid ||
@@ -236,37 +281,60 @@ class Board {
         playWidth != prior.playWidth ||
         (trayY - prior.trayY).abs() > (prior.pitch * .055).clamp(2, 5) ||
         (pitch - prior.pitch).abs() > 1 ||
-        buttons.length != prior.buttons.length) return 0;
+        buttons.length != prior.buttons.length) return null;
     // While a tile is in flight a control may briefly be unreadable (-1).
     // Undo can light up after the first pick. As in the session tracker, a
     // button going from lit to dim is evidence that a tool was spent.
     for (int i = 0; i < buttons.length; i++) {
       if (buttons[i] != prior.buttons[i] &&
-          (!allowFalling || prior.buttons[i] == 1 && buttons[i] == 0)) return 0;
+          (!allowFalling || prior.buttons[i] == 1 && buttons[i] == 0))
+        return null;
     }
     final diff = changesFrom(prior);
-    if (diff == null ||
-        diff.gone.isEmpty ||
-        diff.gone.length >= prior.numbered.length) return 0;
+    if (diff == null || diff.gone.isEmpty) return null;
     final expected = [...prior.hand];
     // A tile can leave the board before the tray finishes sliding. In this
     // short interval the tray must still match some prefix of the same run.
-    bool matches() => expected.join(',') == diff.hand.join(',');
-    bool falling = false;
-    for (final i in prior.numbered.take(diff.gone.length)) {
+    final tray = diff.hand.join(',');
+    bool matches() => expected.join(',') == tray;
+    int missing = 0, arrived = matches() ? 0 : -1;
+    for (final i in prior.numbered) {
       final tile = prior.tiles[i];
-      if (!diff.gone.contains(tile)) return 0;
-      if (allowFalling && matches()) falling = true;
+      if (!diff.gone.contains(tile)) break;
       final at = expected.indexOf(tile.face);
       if (at < 0) {
         expected.add(tile.face);
       } else if (at == expected.lastIndexOf(tile.face)) {
         expected.insert(at, tile.face);
       } else {
+        // A capture can see the third copy before the three tiles vanish.
+        // Only the display may follow this exact intermediate hand.
+        if (allowFalling && expected.length < 7) {
+          expected.insert(at, tile.face);
+          if (matches()) arrived = missing;
+        }
         expected.removeWhere((f) => f == tile.face);
       }
+      missing++;
+      if (matches()) arrived = missing;
     }
-    return matches() || falling ? diff.gone.length : 0;
+    if (arrived < 0) return null;
+    // A newly revealed copy can look identical to the departing face.
+    // With the original tray, only a change on another badge warrants
+    // waiting for the next capture. It cannot advance the route.
+    if (missing == 0 &&
+        !prior.numbered
+            .skip(1)
+            .any((i) => diff.gone.contains(prior.tiles[i]))) {
+      return null;
+    }
+    final extra = diff.gone.length - missing;
+    return (
+      missing: missing,
+      extra: extra,
+      arrived: arrived,
+      settled: extra == 0 && arrived == missing
+    );
   }
 
   String scoreLabel(int index, {bool compact = false}) {
@@ -412,6 +480,16 @@ class Board {
   }
 
   bool sameAs(Board other) {
+    if (ten != null || other.ten != null) {
+      return valid &&
+          other.valid &&
+          window == other.window &&
+          selectedPid == other.selectedPid &&
+          width == other.width &&
+          height == other.height &&
+          ten?.bounds == other.ten?.bounds &&
+          ten?.digits == other.ten?.digits;
+    }
     // Stability is stricter than tracking a move. A resized preview must
     // refresh even when it still describes the same game position.
     if (!valid ||

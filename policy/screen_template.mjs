@@ -28,14 +28,20 @@ export class TemplateRound {
         const [u,v]=this.slots[next[0]];
         return Math.abs((u-x)/this.pitch-dx/8)<.025 && Math.abs(v-y)<this.pitch*.025;
     }
-    project(view,taken=this.taken) {
-        if (view.pitch!==this.pitch) return null;
+    surface(taken) {
         const bright=new Set(), covered=[];
         for (let i=0;i<this.slots.length;i++) {
             if (taken.has(i)) continue;
             if (this.slots[i][3].every(j=>taken.has(j))) bright.add(i);
             else covered.push(i);
         }
+        return {bright,covered};
+    }
+    project(view,taken=this.taken,expected=null) {
+        if (view.pitch!==this.pitch) return null;
+        // Matching consumes a local set. A rejected frame may be followed by
+        // a clearer observation of the same prefix.
+        const {bright,covered}=expected ? {...expected,bright:new Set(expected.bright)} : this.surface(taken);
         const cards=[], index=[], remap=[], seen=new Set();
         for (const [i,c] of view.cards.entries()) {
             let card=c;

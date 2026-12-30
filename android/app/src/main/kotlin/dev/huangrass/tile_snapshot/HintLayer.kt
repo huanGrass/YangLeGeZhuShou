@@ -61,8 +61,10 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         Rect(it.left * screenW / w, it.top * screenH / h,
             it.right * screenW / w, it.bottom * screenH / h)
     }
+    private val pickOffset = (data["pickOffset"] as? Int) ?: 0
     private val stepCount = (data["stepCount"] as? Int)?.takeIf {
-        it in 2..minOf(6, marks.size) && diagnostic == null
+        pickOffset in 0..5 && it in 1..marks.size &&
+            pickOffset + it in 2..6 && diagnostic == null
     } ?: 0
     private val numbered = marks.take(stepCount)
     private var skipped = 0
@@ -78,14 +80,21 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             }
         } else null
 
-    fun keepNumbers(old: IntArray, next: IntArray, expire: () -> Unit): Boolean {
-        val count = pickMotion?.prefix(old, next) ?: return false
-        if (count == 0 || count < skipped) return false
+    fun keepNumbers(old: IntArray, next: IntArray, progress: (Int) -> Unit,
+                    expire: () -> Unit): Boolean {
+        val motion = pickMotion ?: return false
+        val seen = motion.prefix(old, next)
+        val count = motion.advance(skipped, seen)
+        if (count == 0) return false
         if (count > skipped) {
             skipped = count
+            progress(count)
             invalidate()
             // A quiet display may never send another projection buffer.
-            postDelayed({ if (skipped == count && isAttachedToWindow) expire() }, 800L)
+            // Re-read a possible overlap promptly. A clear prefix can stay
+            // visible during a short pause, just like the Windows overlay.
+            val wait = if (seen > count) 320L else 2000L
+            postDelayed({ if (skipped == count && isAttachedToWindow) expire() }, wait)
         }
         return true
     }
@@ -152,6 +161,10 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         if (tip.isNotEmpty() && abs(y - tipY) < w * .05f) return true
         if (numbered.any { PickMotion.badge(x - it.x, y - it.y, it.size) }) return true
         return marks.any {
+            if (it.kind == "ten" || it.kind == "tenNext") {
+                val edge = maxOf(abs(x - it.x) - it.width / 2, abs(y - it.y) - it.height / 2)
+                return@any abs(edge + it.size * .04f) < it.size * .11f + 2
+            }
             if (it.kind == "tool") {
                 // Sample the button interior to catch dimming. The stroke and
                 // the complete arrow sweep cannot invalidate their own hint.
@@ -179,6 +192,20 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             if (m.kind == "tool" || i < skipped) continue
             val first = if (stepCount > 0) i == skipped else m.kind == "first"
             val d = m.size
+            if (m.kind == "ten" || m.kind == "tenNext") {
+                val rx = m.width / 2 - d * .04f
+                val ry = m.height / 2 - d * .04f
+                val current = m.kind == "ten"
+                rect.set(m.x - rx, m.y - ry, m.x + rx, m.y + ry)
+                paint.style = Paint.Style.STROKE
+                paint.color = dark
+                paint.strokeWidth = d * (if (current) .15f else .10f)
+                canvas.drawRoundRect(rect, d * .13f, d * .13f, paint)
+                paint.color = if (current) gold else Color.rgb(83, 238, 255)
+                paint.strokeWidth = d * (if (current) .085f else .055f)
+                canvas.drawRoundRect(rect, d * .13f, d * .13f, paint)
+                continue
+            }
             if (i < stepCount) {
                 val next = i == skipped + 1
                 val large = first || next
@@ -205,7 +232,8 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
                 canvas.drawCircle(m.x, y, (if (large) .194f else .15f) * d, paint)
                 paint.textSize = d * (if (large) .328f else .245f)
                 paint.color = if (first) dark else Color.WHITE
-                canvas.drawText((i + 1).toString(), m.x, y - (paint.ascent() + paint.descent()) / 2, paint)
+                canvas.drawText((pickOffset + i + 1).toString(), m.x,
+                    y - (paint.ascent() + paint.descent()) / 2, paint)
             }
             if (skipped == 0 && m.label.isNotEmpty()) label(canvas, m.x, m.y + d * (if (first) .265f else .32f), m.label,
                 d * (if (first) .25f else .23f), d * (if (first) .73f else .92f),

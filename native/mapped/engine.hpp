@@ -188,18 +188,24 @@ struct Engine {
         if (!prepare(map, size)) return -1;
         Public p{};
         if (!decode(state, count, p)) return -1;
-        // Word 59: regular (0), layout plan (1), or a separate review of
-        // the selected action with only the transfer remaining (2).
+        // Word 59 selects regular (0), paired piles (1), a separate
+        // last-transfer review (2), a dominant pile (3) or four towers
+        // sharing their top cards in two pairs (4).
         const bool paired = state[59] == 1;
         const bool lastMove = state[59] == 2;
+        const bool pairedCover = state[59] == 4;
+        const bool branches = (state[59] == 3 || pairedCover) && state[6] >= 0;
         if (lastMove && !interlocked::Search::lastMoveApplies(p)) return -1;
         const bool compare = lastMove || interlocked::Search::applies(p, paired);
         auto canUse = [&](int a) { return Solver::legalItem(p, a, compare); };
         if (!canUse(state[6]) && !selectable(p, state[6])) return -1;
         relabel(p);
         int a;
-        if (PileOpening::applies(p, paired)) {
+        PileOpening::Branches groups;
+        if (PileOpening::applies(p, paired, branches) &&
+            (!branches || groups.read(layout, state + header, pairedCover))) {
             auto options = base(p);
+            if (branches) options.branches = &groups;
             options.style = Options::Style::Opening;
             options.width = PileOpening::width;
             options.steps = PileOpening::horizon;

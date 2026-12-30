@@ -6,12 +6,18 @@ project(runner LANGUAGES CXX)
 # work.
 #
 # Any new source files that you add to the application should be added here.
-add_executable(${BINARY_NAME} WIN32
+set(DEV_RUNNER
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
+)
+# Keep the Flutter tool's debug/profile runner and its console integration.
+# Release uses the same pre-engine checks as the portable distribution.
+add_executable(${BINARY_NAME} WIN32
+  "$<$<NOT:$<CONFIG:Release>>:${DEV_RUNNER}>"
+  "$<$<CONFIG:Release>:${CMAKE_SOURCE_DIR}/../tool/portable_runner.cpp>"
   "Runner.rc"
   "runner.exe.manifest"
 )
@@ -32,7 +38,14 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "$<$<NOT:$<CONFIG:Release>>:flutter;flutter_wrapper_app>"
+  "$<$<CONFIG:Release>:bcrypt;ole32>")
+target_include_directories(${BINARY_NAME} PRIVATE
+  "${FLUTTER_MANAGED_DIR}/ephemeral" "${CMAKE_BINARY_DIR}/startup/$<CONFIG>")
+target_compile_options(${BINARY_NAME} PRIVATE "$<$<CONFIG:Release>:/utf-8;/wd4191>")
+target_compile_definitions(${BINARY_NAME} PRIVATE
+  "$<$<CONFIG:Release>:_WIN32_WINNT=0x0A00;WINVER=0x0A00;_CRT_SECURE_NO_WARNINGS>")
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

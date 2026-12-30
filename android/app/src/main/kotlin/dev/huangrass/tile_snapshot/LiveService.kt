@@ -18,7 +18,6 @@ import android.view.WindowManager
 import io.flutter.plugin.common.MethodChannel
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 
 /** Screen sharing only lives as long as the user-started session and its Flutter engine. */
 class LiveService : Service() {
@@ -52,8 +51,12 @@ class LiveService : Service() {
         SystemClock::uptimeMillis, { task, delay -> main.postDelayed(task, delay) },
         { main.removeCallbacks(it) },
         { text, alert -> controls?.setStatus(text, alert) },
-        ::warn)
-    private var awaitingFrame = false
+        { text, cause -> warn(text, cause) })
+    private val health = ProjectionHealth(
+        SystemClock::uptimeMillis, { task, delay -> main.postDelayed(task, delay) },
+        { main.removeCallbacks(it) }, { controls?.interacting == true },
+        ::reconnect, ::projectionWarning)
+    private var contentVisible = true
     private var boardSeen = false
     // A fast tutorial may finish before the first stable frame reaches Dart.
     // Do not warn about continuous movement until we see a full deal, or the
@@ -64,9 +67,11 @@ class LiveService : Service() {
     private var closed = false
     private var revision = 0
     private var bank: ByteArray? = null
-    private var screen = Point()
-    private var width = 0
-    private var height = 0
+    private lateinit var screen: CaptureGeometry
+    private lateinit var orientation: CaptureOrientation
+    private var suspended = false
+    private val scanWidth get() = screen.scanWidth
+    private val scanHeight get() = screen.scanHeight
     private var signature: IntArray? = null
     private var scanArea: BoardMotion? = null
     private var deferred: Image? = null
@@ -144,38 +149,46 @@ class LiveService : Service() {
 
     private fun maskedPixels(image: Image): ByteArray {
         val plane = image.planes[0]
-        val src = plane.buffer.duplicate()
-        val row = width * 4
-        val bytes = ByteArray(row * height)
         // Mask system bars. Preserve original dimensions for reproducing
         // failures, including the bottom of the game on tall phones.
         val bars = if (Build.VERSION.SDK_INT >= 30)
             getSystemService(WindowManager::class.java).maximumWindowMetrics.windowInsets
                 .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())
             else null
-        val top = ((bars?.top ?: screen.y / 22) * height / screen.y).coerceIn(0, height)
-        val bottom = (height - (bars?.bottom ?: screen.y / 24) * height / screen.y).coerceIn(top, height)
-        for (y in top until bottom) {
-            src.position(y * plane.rowStride)
-            src.get(bytes, y * row, row)
-        }
-        return bytes
+        return screen.maskedPixels(plane.buffer, plane.rowStride,
+            bars?.top ?: screen.height / 22, bars?.bottom ?: screen.height / 24)
     }
     private var pending = false
     private var lastRead = 0L
     private var settlingUntil = 0L
     private var active = false
     private val callback = object : MediaProjection.Callback() {
-        override fun onStop() { finishSession("屏幕共享已停止。") }
+        override fun onStop() {
+            finishSession("系统已停止共享，请回助手点「启动提示」，重新授权共享整个屏幕。")
+        }
+        override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+            if (closed || contentVisible == isVisible) return
+            contentVisible = isVisible
+            if (!active || inAssistant || paused || suspended) return
+            // A content switch invalidates the old overlay and any late scan
+            // replies. Keep the planner and its confirmed checkpoint.
+            invalidateFrame(keepLatest = isVisible)
+            clearAccepted()
+            showControls()
+            if (!closed) refreshBank()
+        }
         override fun onCapturedContentResize(width: Int, height: Int) {
             if (closed || display == null) return
             // A cropped task cannot safely be aligned with a full-display overlay.
-            if (width != screen.x || height != screen.y)
+            if (!orientation.resize(width, height))
                 finishSession("共享区域变化，请竖屏启动并共享整个屏幕。")
+            else updateOrientation()
         }
     }
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { finishSession("锁屏后已停止共享。") }
+        override fun onReceive(context: Context, intent: Intent) {
+            finishSession("锁屏后已停止共享。解锁后请点「启动提示」，重新授权共享整个屏幕。")
+        }
     }
 
     override fun onBind(intent: Intent?) = null
@@ -212,20 +225,24 @@ class LiveService : Service() {
             this.projection = projection
             projection.registerCallback(callback, main)
             val wm = getSystemService(WindowManager::class.java)
-            if (Build.VERSION.SDK_INT >= 30) {
+            screen = if (Build.VERSION.SDK_INT >= 30) {
                 val b = wm.maximumWindowMetrics.bounds
-                screen = Point(b.width(), b.height())
-            } else wm.defaultDisplay.getRealSize(screen)
-            check(screen.x < screen.y)
-            controls = FloatingControls(this, screen.x, screen.y, ::changePause, ::menuClosed, ::saveDiagnostic) { finishSession() }
-            width = minOf(900, screen.x)
-            height = (screen.y * width.toDouble() / screen.x).roundToInt()
+                CaptureGeometry(b.width(), b.height())
+            } else {
+                val size = Point()
+                wm.defaultDisplay.getRealSize(size)
+                CaptureGeometry(size.x, size.y)
+            }
+            check(screen.width < screen.height)
+            orientation = CaptureOrientation(screen)
+            controls = FloatingControls(this, screen.width, screen.height, ::changePause,
+                ::menuClosed, ::saveDiagnostic, ::recheck) { finishSession() }
             // One retained board, one in-flight scan and a deferred frame
             // still leave two free slots for acquireLatestImage to drain.
-            val source = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 5)
+            val source = ImageReader.newInstance(screen.width, screen.height, PixelFormat.RGBA_8888, 5)
             reader = source
             source.setOnImageAvailableListener({ scheduleRead() }, main)
-            display = requireNotNull(projection.createVirtualDisplay("TileHints", width, height,
+            display = requireNotNull(projection.createVirtualDisplay("TileHints", screen.width, screen.height,
                 resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 source.surface, null, main))
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
@@ -233,7 +250,7 @@ class LiveService : Service() {
             else registerReceiver(screenOff, filter)
             active = true
             channel?.invokeMethod("liveStarted", mapOf("system" to "Android ${Build.VERSION.RELEASE}",
-                "resolution" to "${width}×$height"))
+                "resolution" to "${screen.width}×${screen.height}"))
             if (!inAssistant) {
                 showControls()
                 if (!closed) refreshBank()
@@ -246,11 +263,27 @@ class LiveService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) finishSession("请回到竖屏重新启动。")
+        if (closed || !active || newConfig.orientation == Configuration.ORIENTATION_UNDEFINED) return
+        orientation.landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        updateOrientation()
+    }
+
+    private fun updateOrientation() {
+        if (suspended == orientation.suspended) return
+        suspended = orientation.suspended
+        invalidateFrame()
+        clearAccepted()
+        controls?.hide()
+        feedback.ready(if (suspended) "等待恢复竖屏" else if (paused) "已暂停识别" else "等待游戏画面")
+        channel?.invokeMethod("liveLandscape", suspended)
+        if (!suspended && !inAssistant) {
+            showControls()
+            if (!closed && !paused) refreshBank()
+        }
     }
 
     private fun showControls() {
-        if (closed || !active || inAssistant) return
+        if (closed || !active || inAssistant || suspended) return
         try {
             controls?.show(paused, inGame)
         } catch (_: Exception) {
@@ -282,9 +315,8 @@ class LiveService : Service() {
         revision++
         timer = null
         scanArea = null
-        awaitingFrame = false
+        clearProjectionCheck()
         waitingForBoard = false
-        blankProjection = false
         boardSeen = false
         awaitingDeal = true
         inGame = false
@@ -312,7 +344,7 @@ class LiveService : Service() {
     }
 
     private fun saveDiagnostic() {
-        if (closed || paused || inAssistant || layer?.diagnostic == null) return
+        if (closed || paused || inAssistant || (layer?.diagnostic == null && !health.alerted)) return
         channel?.invokeMethod("saveDiagnostic", null, object : Reply() {
             override fun success(result: Any?) {
                 val text = if (result == true) "诊断图已保存" else "保存未完成，可回助手重试"
@@ -321,10 +353,12 @@ class LiveService : Service() {
         })
     }
 
-    private fun warn(text: String, cause: String?) {
+    private fun warn(text: String, cause: String?, projectionWait: Long? = null) {
         if (closed || paused || inAssistant) return
         val version = revision
-        val elapsed = timings(version)
+        val elapsed = if (projectionWait == null) timings(version) else
+            feedback.counters() + mapOf("wait" to projectionWait, "phase" to "projection",
+                "projection" to projectionWait, "total" to projectionWait)
         // Only a timeout on this exact, identified game frame may attach an
         // image. Never substitute the last board for an empty projection.
         val pixels = if (cause == null || cause == "overlay") {
@@ -336,15 +370,21 @@ class LiveService : Service() {
         // so do not export it or put a diagnostic over it.
         val scanningOnly = cause == null && pixels == null && elapsed["phase"] == "scan" &&
             boardSeen && !awaitingDeal
-        val details = mapOf("text" to text, "id" to version, "w" to width, "h" to height,
+        val details = screen.dimensions + mapOf("text" to text, "id" to version,
             "timing" to elapsed,
             "cause" to (cause ?: if (pixels != null || scanningOnly) "timeout" else null), "pixels" to pixels)
         channel?.invokeMethod("liveWarning", details, object : Reply() {
             override fun success(result: Any?) {
                 if (scanningOnly) return
                 val diagnostic = result as? Map<*, *> ?: return
+                // No full-screen diagnostic over the launcher or other apps.
+                // The floating menu can still save the text-only report.
+                if (projectionWait != null) {
+                    if (!closed && health.alerted) controls?.enableSave(true)
+                    return
+                }
                 if (closed || paused || inAssistant || version != revision || layer != null) return
-                val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y,
+                val hints = HintLayer(this@LiveService, scanWidth, scanHeight, screen.width, screen.height,
                     mapOf("diagnostic" to diagnostic))
                 runCatching { hints.show() }.onSuccess {
                     layer = hints
@@ -354,15 +394,81 @@ class LiveService : Service() {
         })
     }
 
+    private fun clearProjectionCheck() {
+        if (health.problem == null) return
+        if (health.alerted) {
+            controls?.enableRetry(false)
+            controls?.enableSave(false)
+        }
+        health.clear()
+    }
+
+    private fun watchProjection(problem: ProjectionProblem) {
+        if (health.problem == null) feedback.ready(when (problem) {
+            ProjectionProblem.NO_FRAME -> "等待共享画面"
+            ProjectionProblem.HIDDEN -> "共享内容不可见，请切回游戏"
+            else -> "等待游戏画面"
+        })
+        health.watch(problem)
+    }
+
+    private fun projectionWarning(problem: ProjectionProblem, elapsed: Long) {
+        if (closed || paused || suspended || inAssistant) return
+        controls?.setStatus(problem.hint, true)
+        controls?.enableRetry(problem != ProjectionProblem.HIDDEN)
+        android.widget.Toast.makeText(this, problem.hint, android.widget.Toast.LENGTH_LONG).show()
+        warn(problem.hint, problem.cause, elapsed)
+    }
+
+    private fun reconnect() {
+        if (closed || paused || suspended || inAssistant || !contentVisible || bank == null) return
+        val failure = "无法恢复共享。请回助手点「启动提示」，重新授权共享整个屏幕。"
+        try {
+            // Reattach the existing sink. Never reuse the consent token or
+            // close a reader whose planes may still be used by the worker.
+            val target = requireNotNull(display)
+            val surface = requireNotNull(reader).surface
+            if (!scanning) signature = null
+            controls?.setStatus("正在重新连接共享画面", false)
+            target.surface = null
+            // Back-to-back requests can be merged by the display service.
+            // Give it a composition cycle before attaching the sink again.
+            main.postDelayed({
+                if (closed || paused || display !== target) return@postDelayed
+                try {
+                    target.surface = surface
+                    scheduleRead()
+                } catch (_: Exception) {
+                    finishSession(failure)
+                }
+            }, 100L)
+        } catch (_: Exception) {
+            finishSession(failure)
+        }
+    }
+
+    private fun recheck() {
+        if (!health.alerted || closed || paused || suspended || inAssistant || !contentVisible) return
+        clearProjectionCheck()
+        channel?.invokeMethod("liveWaiting", null)
+        watchProjection(ProjectionProblem.NO_FRAME)
+        health.retryNow()
+    }
+
     private fun refreshBank() {
+        if (suspended) return
+        if (!contentVisible) {
+            channel?.invokeMethod("liveWaiting", null)
+            watchProjection(ProjectionProblem.HIDDEN)
+            return
+        }
         val version = revision
         feedback.waiting("正在加载图案", "读取本地图案超时")
         channel?.invokeMethod("liveBank", null, object : Reply() {
             override fun success(result: Any?) {
                 if (closed || version != revision) return
                 bank = result as? ByteArray ?: return finishSession("无法读取本地图案，请重试。")
-                awaitingFrame = true
-                feedback.waiting("等待共享画面", "尚未收到共享画面", cause = "noFrame")
+                watchProjection(ProjectionProblem.NO_FRAME)
                 scheduleRead()
             }
         })
@@ -397,7 +503,8 @@ class LiveService : Service() {
         }, maxOf(settlingUntil, lastRead + 135))
     }
 
-    private external fun scan(data: ByteBuffer, w: Int, h: Int, stride: Int, refs: ByteArray): String?
+    private external fun scan(data: ByteBuffer, sourceWidth: Int, sourceHeight: Int, stride: Int,
+                              scanWidth: Int, scanHeight: Int, refs: ByteArray): String?
 
     private fun readLatest() {
         lastRead = SystemClock.uptimeMillis()
@@ -408,7 +515,7 @@ class LiveService : Service() {
         var handedOff = false
         try {
             val refs = bank
-            if (closed || paused) return
+            if (closed || paused || suspended || !contentVisible) return
             // Keep at most one pending projection buffer. The display may
             // already be static by the time the engine supplies its bank.
             if (inAssistant || refs == null) {
@@ -421,15 +528,21 @@ class LiveService : Service() {
                 return
             }
             val plane = image.planes[0]
-            check(plane.pixelStride == 4)
+            check(image.width == screen.width && image.height == screen.height && plane.pixelStride == 4)
             val pixels = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            if (awaitingFrame) {
-                awaitingFrame = false
-                feedback.ready("等待游戏画面")
-            }
             // Ignore dragging. While a suggestion is displayed, keep checking
             // the board outside the menu so a move retires stale suggestions.
             if (controls?.touching == true || (layer == null && controls?.interacting == true)) return
+            if (health.problem == ProjectionProblem.NO_FRAME) {
+                if (health.alerted) {
+                    channel?.invokeMethod("liveWaiting", null)
+                    clearProjectionCheck()
+                }
+                // The first image may itself be masked. Keep the original
+                // retry budget until the scanner confirms a game layout.
+                watchProjection(ProjectionProblem.UNKNOWN)
+                controls?.setStatus("等待游戏画面", false)
+            }
             // A slow scan may still be locating the tiles. Compare the latest
             // buffer once its regions are available, before delivering advice.
             if (scanning && held == null) {
@@ -447,7 +560,7 @@ class LiveService : Service() {
                 signature = null
                 deferred?.close()
                 deferred = null
-                if (blankProjection) feedback.ready("等待游戏画面")
+                watchProjection(ProjectionProblem.NO_FRAME)
                 scheduleRead()
                 return
             }
@@ -471,8 +584,8 @@ class LiveService : Service() {
             handedOff = true
             worker.execute {
                 val serialized = runCatching {
-                    if (samples != null && FloatingControls.menuInFrame(samples, width)) "menu"
-                    else scan(pixels, width, height, plane.rowStride, refs)
+                    if (samples != null && FloatingControls.menuInFrame(samples, scanWidth)) "menu"
+                    else scan(pixels, screen.width, screen.height, plane.rowStride, scanWidth, scanHeight, refs)
                 }.getOrNull()
                 // A tutorial has at most nine playable tiles. Resume motion
                 // diagnostics on a larger deal even if it never settles.
@@ -485,9 +598,9 @@ class LiveService : Service() {
                     val span = it.optInt("trayWidth")
                     val top = it.optInt("trayY")
                     val left = it.optInt("left") + (it.optInt("playWidth") - span) / 2
-                    if (span in 140..width && left in 0..(width - span) &&
-                        top in (height / 2)..(height - span / 7)) {
-                        TrayProbe(left, top, span, pixels, plane.rowStride)
+                    if (span in 140..scanWidth && left in 0..(scanWidth - span) &&
+                        top in (scanHeight / 2)..(scanHeight - span / 7)) {
+                        TrayProbe(left, top, span, pixels, plane.rowStride, screen)
                     } else null
                 }
                 main.post {
@@ -507,12 +620,17 @@ class LiveService : Service() {
                     // animations continuously invalidate results. Never report
                     // movement in arbitrary apps as a recognition failure.
                     if (!inAssistant && !paused && bank === refs && serialized?.startsWith("{") == true) {
+                        clearProjectionCheck()
                         boardSeen = true
                         if (nextDeal) awaitingDeal = false
                         if (controls?.interacting != true) {
                             if (awaitingDeal) feedback.ready("等待牌面稳定")
                             else feedback.waiting("等待牌面稳定", "画面持续变化，等待稳定")
                         }
+                    } else if (version != revision && bank === refs && !boardSeen &&
+                        (serialized == "" || serialized == "blank")) {
+                        // A moving non-game screen can supersede every deliver().
+                        checkMissingBoard(serialized, samples)
                     }
                     val wait = when {
                         version != revision -> 0L
@@ -531,10 +649,21 @@ class LiveService : Service() {
     // Use this scan's coordinates, not those of the previous recommendation.
     // Unknown frames retain the full-screen motion check.
     private fun motionArea(board: org.json.JSONObject): BoardMotion? {
+        board.optJSONArray("grid")?.let { grid ->
+            // The fuse keeps moving while the route is being calculated.
+            // Monitor the numbers and empty cells, excluding the header.
+            val area = BoardMotion(scanWidth, scanHeight, scanHeight)
+            val size = grid.getInt(2) / 10
+            for (row in 0 until 16) for (col in 0 until 10) {
+                area.tile(grid.getInt(0) + (2 * col + 1) * grid.getInt(2) / 20,
+                    grid.getInt(1) + (2 * row + 1) * grid.getInt(3) / 32, size)
+            }
+            return area
+        }
         val tray = board.getInt("trayY")
         val cards = board.getJSONArray("cards")
-        if (tray !in 1 until height || cards.length() == 0) return null
-        val area = BoardMotion(width, height, tray)
+        if (tray !in 1 until scanHeight || cards.length() == 0) return null
+        val area = BoardMotion(scanWidth, scanHeight, tray)
         val observed = board.getJSONArray("observed")
         for (i in 0 until cards.length()) {
             val tile = cards.getJSONArray(i)
@@ -566,23 +695,25 @@ class LiveService : Service() {
     // A static projection need not emit identical frames. Hold the reference
     // until the board moves, even while animals cross the empty background.
     private fun changed(data: ByteBuffer, stride: Int): Boolean {
-        val step = maxOf(4, width / 100)
-        val cols = (width + step - 1) / step
-        val next = IntArray(cols * ((height + step - 1) / step))
+        val step = maxOf(4, scanWidth / 100)
+        val cols = (scanWidth + step - 1) / step
+        val next = IntArray(cols * ((scanHeight + step - 1) / step))
         val old = signature
         val control = controls?.takeIf { it.visible }
         control?.locate()
         val check = MotionCheck(scanning && layer == null, scanArea)
         var changed = old == null
         var i = 0
-        for (y in height / 20 until height * 96 / 100 step step) {
-            for (x in 0 until width step step) {
-                val p = data.getInt(y * stride + x * 4)
+        for (y in scanHeight / 20 until scanHeight * 96 / 100 step step) {
+            val sy = screen.sourceY(y)
+            for (x in 0 until scanWidth step step) {
+                val sx = screen.sourceX(x)
+                val p = data.getInt(sy * stride + sx * 4)
                 next[i] = p
                 if (old != null && !changed) {
                     changed = check.changed(i, p, old[i]) {
                         layer?.ignoreChange(x, y) == true ||
-                            control?.covers(x * screen.x / width, y * screen.y / height) == true
+                            control?.covers(sx, sy) == true
                     }
                 }
                 i++
@@ -590,12 +721,14 @@ class LiveService : Service() {
         }
         if (!changed && control?.interacting != true) {
             changed = layer?.tray?.changed(data, stride) { x, y ->
-                control?.covers(x * screen.x / width, y * screen.y / height) == true
+                control?.covers(x, y) == true
             } == true
         }
         if (!changed) return false
         val current = layer
-        if (old != null && current != null && current.keepNumbers(old, next) {
+        if (old != null && current != null && current.keepNumbers(old, next, { skipped ->
+                channel?.invokeMethod("liveProgress", mapOf("id" to revision, "skipped" to skipped))
+            }) {
                 if (layer === current) refreshOpening()
             }) return false
         signature = next
@@ -603,7 +736,23 @@ class LiveService : Service() {
     }
 
     private var waitingForBoard = false
-    private var blankProjection = false
+
+    private fun checkMissingBoard(json: String, samples: IntArray?) {
+        fun covered(x: Int, y: Int) =
+            controls?.covers(screen.sourceX(x), screen.sourceY(y)) == true
+        val problem = when {
+            json == "blank" || (samples != null &&
+                ProjectionCheck.blank(samples, scanWidth, scanHeight, ::covered)) -> ProjectionProblem.BLANK
+            samples != null && ProjectionCheck.coveredCentre(samples, scanWidth, scanHeight, ::covered) ->
+                ProjectionProblem.COVERED
+            else -> ProjectionProblem.UNKNOWN
+        }
+        if (!waitingForBoard) channel?.invokeMethod("liveWaiting", null)
+        waitingForBoard = true
+        boardSeen = false
+        awaitingDeal = true
+        watchProjection(problem)
+    }
 
     private fun deliver(frame: LiveFrameTimer, json: String?, obstructed: Boolean, tray: TrayProbe?) {
         if (closed) return
@@ -618,7 +767,7 @@ class LiveService : Service() {
         if (json == "menu") {
             releaseFrame()
             scanning = false
-            feedback.holdForMenu()
+            if (health.problem == null) feedback.holdForMenu()
             if (deferred != null) scheduleRead()
             return
         }
@@ -631,18 +780,7 @@ class LiveService : Service() {
             // screen contents are passed to the assistant in this state.
             // The regular recognizer always runs first. Only an unrecognized
             // projection can reach the overlay-aware fallback, never a board.
-            val samples = signature
-            val blank = json == "blank" || (json.isEmpty() && samples != null &&
-                ProjectionCheck.blank(samples, width, height) { x, y ->
-                    controls?.covers(x * screen.x / width, y * screen.y / height) == true
-                })
-            if (!waitingForBoard || blankProjection != blank) channel?.invokeMethod("liveWaiting", null)
-            blankProjection = blank
-            waitingForBoard = true
-            boardSeen = false
-            awaitingDeal = true
-            if (blank) feedback.waiting("等待游戏画面", "共享画面为空，请检查屏幕共享保护", cause = "projection")
-            else feedback.ready("等待游戏画面")
+            checkMissingBoard(json, signature)
             inGame = false
             showControls()
             if (deferred != null) scheduleRead()
@@ -660,7 +798,7 @@ class LiveService : Service() {
             }
             controls?.clearForFrame(force = true)
             frame.enter("uncovered", SystemClock.uptimeMillis())
-            feedback.waiting("等待无遮挡画面", "未收到无遮挡的游戏画面")
+            watchProjection(ProjectionProblem.NO_FRAME)
             signature = null
             deferred?.close()
             deferred = null
@@ -669,12 +807,11 @@ class LiveService : Service() {
             return
         }
         waitingForBoard = false
-        blankProjection = false
         frame.enter("flutter", SystemClock.uptimeMillis())
         feedback.waiting(if (json.startsWith("{\"error\":\"\"")) "已识别牌面，正在计算" else "正在核对牌面",
             "未收到评分结果")
-        channel?.invokeMethod("liveBoard", mapOf("id" to version, "json" to json,
-            "w" to width, "h" to height, "timing" to timings(version)), object : Reply() {
+        channel?.invokeMethod("liveBoard", screen.dimensions + mapOf("id" to version,
+            "json" to json, "timing" to timings(version)), object : Reply() {
             override fun success(result: Any?) {
                 if (closed) return
                 val data = result as? Map<*, *>
@@ -721,7 +858,7 @@ class LiveService : Service() {
                 val issue = data["issue"] as? String
                 frame.enter("draw", SystemClock.uptimeMillis())
                 try {
-                    val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y, data, tray)
+                    val hints = HintLayer(this@LiveService, scanWidth, scanHeight, screen.width, screen.height, data, tray)
                     controls?.boardAreas = hints.screenAreas
                     feedback.waiting("正在显示提示", "悬浮提示未完成绘制", cause = "overlay")
                     hints.onFirstDraw = {
@@ -731,6 +868,8 @@ class LiveService : Service() {
                                 channel?.invokeMethod("liveDrawn", mapOf("id" to version,
                                     "timing" to timings(version)))
                                 feedback.waiting("正在核对牌面", issue, data["detail"] as? String)
+                            } else if (data["tenScore"] != null) {
+                                feedback.ready("合了个十 · 预计 ${data["tenScore"]} 分")
                             } else feedback.ready("已显示提示 · ${data["count"]} 张可选")
                         }
                     }
@@ -749,6 +888,9 @@ class LiveService : Service() {
 
     fun finishSession(reason: String = "") {
         if (closed) return
+        if (!inAssistant && reason.isNotEmpty()) {
+            android.widget.Toast.makeText(this, reason, android.widget.Toast.LENGTH_LONG).show()
+        }
         closed = true
         controls?.hide()
         controls = null

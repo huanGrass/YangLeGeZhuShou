@@ -3,6 +3,38 @@ package dev.huangrass.tile_snapshot
 /** Use the existing motion grid. System bars and our own controls can be
  * the only nonblank pixels on an otherwise protected display. */
 internal object ProjectionCheck {
+    // Some phones leave the system chrome, a caption or a privacy icon
+    // visible. Measure the centre only after the game recognizer failed.
+    // Near-uniform colour is an observation, not proof of a security policy.
+    inline fun coveredCentre(samples: IntArray, width: Int, height: Int,
+                             covered: (Int, Int) -> Boolean): Boolean {
+        val step = maxOf(4, width / 100)
+        val cols = (width + step - 1) / step
+        var count = 0
+        var dominant = 0
+        var votes = 0
+        var matches = 0
+        // Majority vote avoids choosing the warning icon as the background.
+        repeat(2) { pass ->
+            var row = 0
+            for (y in height / 20 until height * 96 / 100 step step) {
+                val start = row++ * cols
+                if (y < height * 28 / 100 || y >= height * 72 / 100) continue
+                for (col in cols / 5 until cols * 4 / 5) {
+                    if (covered(col * step, y)) continue
+                    val color = samples[start + col] and 0xf8f8f8
+                    if (pass == 0) {
+                        count++
+                        if (votes == 0) dominant = color
+                        votes += if (color == dominant) 1 else -1
+                    } else if (color == dominant) matches++
+                }
+            }
+            if (pass == 0 && (count < 200 || votes * 100 < count * 80)) return false
+        }
+        return matches * 100 >= count * 90
+    }
+
     inline fun blank(samples: IntArray, width: Int, height: Int,
                      covered: (Int, Int) -> Boolean): Boolean {
         val step = maxOf(4, width / 100)

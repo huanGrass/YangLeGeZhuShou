@@ -1,4 +1,4 @@
-import {ordinaryPlans,profiles,twinPlans} from './review_profiles.mjs';
+import {branchPlans,ordinaryPlans,profiles,twinPlans} from './review_profiles.mjs';
 import {knownClears} from './tray_routes.mjs';
 
 // Compare visible first picks on the same possible continuations.
@@ -12,10 +12,11 @@ const maxSlots=320, header=64, present=256, rotating=512, selectable=1024;
 // Give items separate codes. A reserve card may already have a negative ID.
 const items=['revive','move_out','undo','shuffle'], itemBase=-101;
 
-// Inspect the middle of the deep piles. The loose top layer can connect
-// otherwise independent groups, while the bottom layers can split them.
-// Use only the immediate blocking edges of the complete template.
-function twoInterlockedPiles({sequence,parents,children}){
+// The loose top can join independent piles. Their bottom rows can split a
+// single pile. Inspect the immediate blocking edges between these extremes.
+// The two high bits mark template membership only, even on a covered slot.
+const mainPile=1<<16,sidePile=1<<17;
+function inspectPiles({sequence,parents,children}){
     const n=sequence.length;
     const depth=new Uint16Array(n), height=new Uint16Array(n);
     for(let i=0;i<n;i++){
@@ -24,31 +25,87 @@ function twoInterlockedPiles({sequence,parents,children}){
     for(let i=n-1;i>=0;i--){
         for(const j of children[i])height[i]=Math.max(height[i],height[j]+1);
     }
-    const core=new Set();
-    for(let i=0;i<n;i++){
-        if(sequence[i][2]!==2 && depth[i]>=6 && height[i]>=5)core.add(i);
-    }
-    let groups=0;
-    for(const start of core){
-        if(++groups>2)return false;
-        const pending=[start];
-        let size=0,junctions=0;
-        while(pending.length){
-            const i=pending.pop();
-            if(!core.delete(i))continue;
-            size++;
-            if(parents[i].length>=2 && children[i].length>=2)junctions++;
-            for(const j of parents[i])if(core.has(j))pending.push(j);
-            for(const j of children[i])if(core.has(j))pending.push(j);
+    function groups(top,bottom){
+        const core=new Set(),result=[];
+        for(let i=0;i<n;i++){
+            if(sequence[i][2]!==2 && depth[i]>=top && height[i]>=bottom)core.add(i);
         }
-        if(size<20 || junctions<6)return false;
+        for(const start of core){
+            const pending=[start],members=[];
+            let junctions=0;
+            while(pending.length){
+                const i=pending.pop();
+                if(!core.delete(i))continue;
+                members.push(i);
+                if(parents[i].length>=2 && children[i].length>=2)junctions++;
+                for(const j of parents[i])if(core.has(j))pending.push(j);
+                for(const j of children[i])if(core.has(j))pending.push(j);
+            }
+            // Thin columns cannot sustain a separate opening.
+            if(members.length<20 || junctions<6)return [];
+            result.push(members);
+        }
+        return result;
     }
-    return groups===2;
+    if(groups(6,5).length===2)return {plans:twinPlans};
+    // Keep more of the shared cover when looking for a dominant pile.
+    // Several towers under that cover are one group at this depth.
+    if(n>165){
+        const cover=members=>{
+            // Visiting a shared ancestor more than once overstates the
+            // effort needed to expose adjacent stacks.
+            const all=new Set(members);
+            for(const i of all)for(const j of parents[i])all.add(j);
+            return all;
+        };
+        const piles=groups(3,4);
+        const label=(kept,first,pairedCover=false)=>{
+            const markers=new Int32Array(n);
+            for(const i of kept)markers[i]=mainPile;
+            for(const i of first)markers[i]=sidePile;
+            return {plans:branchPlans,markers,pairedCover};
+        };
+        // Four equal cores can form two independent pairs at the surface.
+        // Each tower must have one top that opens several positions on its
+        // own. Keep the other pair intact while working through the first.
+        if(piles.length===4 && piles.every(g=>g.length===piles[0].length)){
+            const tops=piles.map(g=>[...cover(g)].filter(i=>depth[i]===0));
+            const partner=tops.map(group=>{
+                const adjacent=tops.filter(other=>other!==group && group.some(i=>other.includes(i)));
+                if(adjacent.length!==1 || group.length<3)return -1;
+                const own=group.filter(i=>!adjacent[0].includes(i));
+                if(own.length!==1 || children[own[0]].filter(i=>parents[i].length===1).length<2)return -1;
+                return tops.indexOf(adjacent[0]);
+            });
+            if(partner.every(k=>k>=0)){
+                const first=piles.filter((_,k)=>k===0 || k===partner[0]);
+                return label(piles.filter(g=>!first.includes(g)).flat(),first.flat(),true);
+            }
+        }
+        const total=piles.reduce((sum,g)=>sum+g.length,0);
+        const main=piles.find(g=>2*g.length>total);
+        if(main && piles.length>1){
+            const sides=piles.filter(g=>g!==main).flat();
+            // The smaller cores must also cost less to expose and leave
+            // more than one way into the bottom rows.
+            if(cover(main).size>cover(sides).size && sides.filter(i=>height[i]===4).length>=2)
+                return label(main,sides);
+        }
+    }
+    return {plans:ordinaryPlans};
+}
+
+function pileLayout(shape){
+    if(!pileTypes.has(shape))pileTypes.set(shape,inspectPiles(shape));
+    return pileTypes.get(shape);
+}
+
+export function plansFor(shape){
+    return pileLayout(shape).plans;
 }
 
 export function interlockedPiles(shape){
-    if(!pileTypes.has(shape))pileTypes.set(shape,twoInterlockedPiles(shape));
-    return pileTypes.get(shape);
+    return plansFor(shape)===twinPlans;
 }
 
 // On a fitted template the tray pitch can differ slightly from the
@@ -98,7 +155,7 @@ export function layoutKey(slots,pitch){
 export function ordinaryPlan(session){
     const slots=session.round.slots;
     if(plans.has(session.round))return plans.get(session.round);
-    const options=interlockedPiles(session.base.memory.shape)?twinPlans:ordinaryPlans;
+    const options=plansFor(session.base.memory.shape);
     const hint=session.reviewV1;
     let plan=options[0];
     if(hint || profiles.size){
@@ -156,6 +213,54 @@ export function rememberColumns(session){
         session.reserveOrder=[...session.columns.keys()].sort((a,b)=>a-b);
 }
 
+// A reserve pick over an identical card can leave every top unchanged.
+// Prefer a matching blind top that disappears, or one whose successor
+// shifts visibly. Both known reserve copies remain available for the clear.
+function slidesAfterPick(session,i){
+    const {shape,live}=session.base.memory;
+    if(shape.children[i].length!==1)return false;
+    const [j]=shape.children[i],layout=session.round?.slots;
+    const a=layout?.[i],b=layout?.[j];
+    if(!a?.[2] || !b?.[2] || !live[j] || !b[3].includes(i) ||
+       b[3].some(p=>p!==i && live[p]))return false;
+    const dx=Math.abs(a[0]-b[0])/session.pitch,dy=Math.abs(a[1]-b[1])/session.pitch;
+    return Math.abs(Math.max(dx,dy)-1/8)<.02 && Math.min(dx,dy)<.02;
+}
+
+export function preferVisibleMatch(session,v,{action:pick,checked,routes,hidden}){
+    // A tray guard can itself select the reserve. Apply this tie-break
+    // to the final recommendation, preserving the verified route quality.
+    const opening=session.useOpeningSearch && session.mode==='ordinary' &&
+        !session.activeGold && !session.complete && !session.remaining;
+    if(typeof pick!=='number' || pick>=0 || !(session.mappedOrdinary || opening) ||
+       session.replayingPick || session.legacyBatch)return pick;
+    if(checked && (hidden==null || routes?.get(pick)!==hidden))return pick;
+    const top=v.cards.find(c=>c.id===pick && c.ready && c.reserve && !c.forecast);
+    if(!top?.face || !v.cards.some(c=>c.reserve && !c.ready && !c.forecast && c.face===top.face &&
+        c.parents?.length===1 && c.parents[0]===pick))return pick;
+    // Without a template two identical reserve tops can look stationary
+    // even when the tray changes. Leave both copies available, and take a
+    // matching board tile first. Confirmation still needs a unique source.
+    if(opening){
+        const other=v.cards.find(c=>c.ready && !c.reserve && !c.forecast &&
+            c.id!==v.lastUndo && c.face===top.face && (!checked || routes.get(c.id)===hidden));
+        return other?.id??pick;
+    }
+    const {slots,shape,live}=session.base.memory;
+    let best=Infinity,choice=pick;
+    for(const c of v.cards){
+        if(!c.ready || !c.blind || c.reserve || c.forecast || c.id===v.lastUndo || c.face!==top.face)continue;
+        const i=slots.get(c.id);
+        if(!live[i] || (checked && routes.get(c.id)!==hidden))continue;
+        const rank=!shape.children[i].length?i:slidesAfterPick(session,i)?i+live.length:Infinity;
+        if(rank<best){
+            best=rank;
+            choice=c.id;
+        }
+    }
+    return choice;
+}
+
 // Keep the layout plan's answer as the reference, including its choice
 // to transfer. The extra comparison must never discard a known clear.
 export function reviewLastMove(session,v,pick,report){
@@ -188,10 +293,16 @@ export function review(session,v,pick,lastMove=false,report=null){
     if(!session.mappedOrdinary&&!session.mappedColor&&!lightning&&!paid)return pick;
     const slots=paid?session.remaining.layout:session.round.slots;
     const active=paid?session.remaining.total-session.cleared:v.active;
-    if(!slots||slots.length>maxSlots||active<18||active>285)return pick;
+    if(!slots||slots.length>maxSlots||active<18||active>maxSlots)return pick;
     if(!session.mappedOrdinary && active>213)return pick;
     const plan=session.mappedOrdinary?ordinaryPlan(session):'regular';
-    const fitted=plan==='twin'||plan==='opening';
+    // Without revive, rely on a transfer only while there is space to
+    // make a pick first. The six-card tray keeps its existing safety check.
+    const canTransfer=v.items.revive || (v.items.move_out && v.tray.length<6);
+    const branches=plan==='branches' && !lastMove && active>165 && canTransfer && typeof pick==='number'
+        ? pileLayout(session.base.memory.shape) : null;
+    if(active>285 && !branches)return pick;
+    const fitted=plan==='twin'||plan==='opening'||plan==='branches';
     // Rescue limits the switch to a proposed item or the last chances
     // after both transfers. Do not run a second solver to find this out.
     const pressure=plan==='pressure'||(!v.items.revive && (plan==='late'||
@@ -207,7 +318,7 @@ export function review(session,v,pick,lastMove=false,report=null){
     const m=session.base.memory,state=new Int32Array(header+maxSlots+6);
     state[0]=session.mappedColor?1:paid||lightning?2:0;
     state[57]=v.collected??0;
-    state[59]=lastMove?2:interlocked?1:0;
+    state[59]=lastMove?2:interlocked?1:branches?.pairedCover?4:branches?3:0;
     state[1]=active;
     state[3]=Number(!!paid);
     for(let k=0;k<items.length;k++)if(v.items[items[k]])state[4]|=1<<k;
@@ -215,7 +326,8 @@ export function review(session,v,pick,lastMove=false,report=null){
     state.set(v.tray,10);
     state[17]=session.lastPick?.card?.face??0;
     state.set(session.totals,18);
-    for(let i=0;i<slots.length;i++)if(m.live[i])state[header+i]=present;
+    if(branches)state.set(branches.markers,header);
+    for(let i=0;i<slots.length;i++)if(m.live[i])state[header+i]|=present;
     if(session.mappedColor){
         const colors=session.world.colors;
         state.set(colors.taken,36);
@@ -283,11 +395,13 @@ export function review(session,v,pick,lastMove=false,report=null){
     // Cache by template slot. A later scan of the same state may enumerate
     // visible cards in a different order, or omit a buried observation.
     const values=same?last.values:new Float32Array(maxSlots+6).fill(NaN);
-    // Older QuickJS hosts accept exactly two arguments. Their recommendation
-    // remains authoritative even when they cannot supply review scores.
-    const choice=same?last.choice:solver.length===2?solver(layout.buffer,state.buffer):
+    // Older hosts accept only the input buffers, or those plus scores.
+    // The optional fourth buffer holds template slots, never screen indices.
+    const route=same?last.route:branches && solver.length===4?new Int32Array(6).fill(-1):null;
+    const choice=same?last.choice:route?solver(layout.buffer,state.buffer,values.buffer,route.buffer):
+        solver.length===2?solver(layout.buffer,state.buffer):
         solver(layout.buffer,state.buffer,values.buffer);
-    if(!same)cache.set(session,{layout,state,choice,values});
+    if(!same)cache.set(session,{layout,state,choice,values,route});
     if(compareItems&&choice<itemBase){
         const item=items[itemBase-choice];
         if(item==='undo'&&(v.undo==null||state[7]<0))return pick;
@@ -297,10 +411,24 @@ export function review(session,v,pick,lastMove=false,report=null){
     const c=targets.get(choice);
     if(c.id===v.lastUndo)return pick;
     if(v.tray.length===6&&!v.items.revive&&v.tray.filter(f=>f===c.face).length!==2)return pick;
+    if(report && route && route[0]===choice){
+        // Resolve again on a cache hit. The same frame can arrive in a
+        // different order. The normal multi-pick and tray guards still apply.
+        const cards=session.observation?.v.cards??v.cards;
+        const prefix=[];
+        for(const slot of route){
+            const tile=targets.get(slot);
+            if(!tile || tile.blind || tile.reserve || tile.id===v.lastUndo)break;
+            const i=cards.findIndex(a=>a.id===tile.id && a.face===tile.face && a.ready && !a.forecast);
+            if(i<0 || prefix.includes(i))break;
+            prefix.push(i);
+        }
+        report.prefix=prefix;
+    }
     if(report && Number.isFinite(values[choice])){
         // The ordinary comparator reports net gains against a zero-valued
         // reference. Opening and interlocked searches have their own scales.
-        report.relative=!interlocked && values[state[6]]===0;
+        report.relative=!interlocked && !branches && values[state[6]]===0;
         report.scores=v.cards.map(card=>{
             const value=values[idOf(card.id)];
             return card.ready && card.id!==v.lastUndo && Number.isFinite(value)?value:null;

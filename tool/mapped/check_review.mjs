@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import {layoutKey,needsReview,ordinaryPlan,review,reviewLastMove} from '../../policy/template_review.mjs';
-import {knownClears} from '../../policy/tray_routes.mjs';
+import {layoutKey,needsReview,ordinaryPlan,preferVisibleMatch,review,reviewLastMove} from '../../policy/template_review.mjs';
+import {knownClears,protect} from '../../policy/tray_routes.mjs';
+import {HintSession} from '../../policy/screen_hint_session.mjs';
+import {TemplateRound} from '../../policy/screen_template.mjs';
 import {prepareShape} from '../../policy/gold_open_play.mjs';
 import {profiles} from '../../policy/review_profiles.mjs';
 import {chooseReview} from './choose_review.mjs';
@@ -44,6 +46,120 @@ const cached=session('late');
 assert.equal(ordinaryPlan(cached),'late');
 cached.reviewV1.plan='pressure';
 assert.equal(ordinaryPlan(cached),'late');
+
+// The tray gains one 11, but picking the top reserve copy over another
+// 11 leaves the screen ambiguous. The last blind tile visibly disappears.
+{
+    const pitch=80;
+    const cards=[11,3,2,11].map((face,i)=>({
+        face,x:80*i,y:i===3?320:80,reserve:i===3,blind:i===0,parents:[]
+    }));
+    const slots=cards.slice(0,3).map(c=>[c.x,c.y,c.blind,[]]);
+    for(let i=0;i<6;i++)slots.push([80*i,160,false,[]]);
+    const round=new TemplateRound(slots,pitch);
+    for(let i=3;i<9;i++)round.taken.add(i);
+    const input={pitch,cards,tray:[3,3,2,2],items:{undo:true,shuffle:true}};
+    const hint=new HintSession(input,{round});
+    hint.frame=hint.project(input);
+    const player=hint.session;
+    player.mappedOrdinary=true;
+    player.base.memory.live.fill(0,3);
+    player.columns.set(3,[{id:-1,face:11},{id:-4,face:11}]);
+    const {v}=player.observe(hint.frame.view);
+    const pick=preferVisibleMatch(player,v,{action:-4});
+    assert.equal(pick,1);
+    assert.equal(knownClears(v,player.base.memory,pick,1),1);
+    const after={...input,tray:[...input.tray,11]};
+    assert.equal(hint.transition(after),null);
+    const step=hint.transition({...after,cards:cards.slice(1)});
+    assert.equal(step.card.value.slot,pick-1);
+    assert.deepEqual(step.hand,after.tray);
+}
+
+// A two-layer blind pile may show the same symbol on the next layer.
+// It can still provide a visible 1/8 tile slide. A stationary frame must
+// remain ambiguous even after we suggested the moving source.
+{
+    const pitch=80;
+    const slots=[[80,80,true,[]],[200,80,false,[]],[320,80,false,[]],[90,80,true,[0]]];
+    const cards=[11,3,2,11].map((face,i)=>({
+        face,x:i===3?0:slots[i][0],y:i===3?320:80,reserve:i===3,blind:i===0,parents:[]
+    }));
+    for(let i=0;i<5;i++)slots.push([80*i,160,false,[]]);
+    const round=new TemplateRound(slots,pitch);
+    for(let i=4;i<9;i++)round.taken.add(i);
+    const input={pitch,cards,tray:[3,3,2],items:{undo:true,shuffle:true}};
+    const hint=new HintSession(input,{round});
+    hint.frame=hint.project(input);
+    const s=hint.session;
+    s.mappedOrdinary=true;
+    s.base.memory.live.fill(0,4);
+    s.columns.set(0,[{id:-1,face:11},{id:-4,face:11}]);
+    const {v}=s.observe(hint.frame.view);
+    const pick=(extra={})=>preferVisibleMatch(s,v,{action:-4,...extra});
+    assert.equal(pick(),1);
+    const after={...input,tray:[...input.tray,11]};
+    assert.equal(hint.transition(after),null);
+    for(const face of [11,8]){
+        const step=hint.transition({...after,cards:[{...cards[0],face,x:90},...cards.slice(1)]});
+        assert.equal(step.card.value.slot,0);
+        assert.deepEqual(step.hand,after.tray);
+    }
+    assert.equal(pick({checked:true,routes:new Map([[-4,0],[1,1]]),hidden:0}),-4);
+    slots[3][0]=80;
+    assert.equal(pick(),-4);
+    slots[3][1]=70;
+    assert.equal(pick(),1);
+    slots[3][3].push(2);
+    assert.equal(pick(),-4);
+    slots[3][3].pop();
+    slots[3][2]=false;
+    assert.equal(pick(),-4);
+}
+
+// Preserve the choice for incomplete columns, covered or undone tiles
+// and unverified maps. Input order must not affect the new choice.
+{
+    const s=session('regular'),m=s.base.memory;
+    m.shape=prepareShape({sequence:[[1,0,2],[2,0,2],[3,0,2],[4,0,2]],blockers:[[],[],[],[1]]});
+    m.slots=new Map([[1,0],[2,1],[3,2],[4,3]]);
+    m.live=new Uint8Array([1,1,1,1]);
+    const top={id:-4,face:11,ready:true,reserve:true,parents:[]};
+    const under={id:-1,face:11,ready:false,reserve:true,parents:[-4]};
+    const leaf={id:1,face:11,ready:true,blind:true};
+    const stack={...leaf,id:2},other={...leaf,id:3};
+    const view={tray:[10,10,9,13],cards:[top,stack,leaf,under]};
+    const original=structuredClone(view);
+    assert.equal(preferVisibleMatch(s,view,{action:-4}),1);
+    // A late tray check can reroute an unrelated initial choice to the
+    // indistinguishable reserve top. Only an equally safe exit may replace it.
+    const forced=protect({...view,items:{}},m,99,[9,2,1,null]);
+    assert.equal(forced.action,-4);
+    assert.equal(forced.changed,true);
+    assert.equal(forced.hidden,0);
+    assert.equal(preferVisibleMatch(s,view,forced),1);
+    assert.equal(preferVisibleMatch(s,view,{...forced,routes:new Map([[-4,0],[1,1]])}),-4);
+    assert.equal(preferVisibleMatch(s,view,{action:-4,checked:true,risk:'probe'}),-4);
+    const tied=protect({...view,items:{},cards:[top,leaf,under]},m,99,[9,1,null]);
+    assert.equal(tied.action,-4);
+    assert.equal(tied.hidden,1);
+    assert.equal(preferVisibleMatch(s,view,tied),1);
+    assert.equal(knownClears(view,m,-4,1),1);
+    assert.equal(knownClears(view,m,1,1),1);
+    assert.equal(preferVisibleMatch(s,{...view,cards:[other,...view.cards]},{action:-4}),1);
+    for(const pick of ['undo',null,1,-1])assert.equal(preferVisibleMatch(s,view,{action:pick}),pick);
+    for(const changes of [{legacyBatch:true},{replayingPick:true},{mappedOrdinary:false}])
+        assert.equal(preferVisibleMatch({...s,...changes},view,{action:-4}),-4);
+    for(const cards of [
+        [top,stack,under],[top,leaf],[top,leaf,{...under,face:12}],
+        [top,leaf,{...under,parents:[-2]}],[top,{...leaf,ready:false},under],
+        [top,{...leaf,forecast:true},under],[top,{...leaf,face:4},under],
+    ])assert.equal(preferVisibleMatch(s,{...view,cards},{action:-4}),-4);
+    assert.equal(preferVisibleMatch(s,{...view,lastUndo:1},{action:-4}),-4);
+    m.live[0]=0;
+    assert.equal(preferVisibleMatch(s,view,{action:-4}),-4);
+    assert.deepEqual(view,original);
+}
 
 const cards=[{id:1,ready:true,face:2},{id:2,ready:true,face:4}];
 const v={active:102,tray:[1,2,3,4,5],items:{move_out:true,revive:true},cards};

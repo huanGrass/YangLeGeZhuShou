@@ -25,6 +25,7 @@ internal class FloatingControls(
     private val onPauseChanged: (Boolean) -> Unit,
     private val onClosed: () -> Unit,
     private val onSave: () -> Unit,
+    private val onRetry: () -> Unit,
     private val onStop: () -> Unit,
 ) : LinearLayout(context) {
     companion object {
@@ -114,6 +115,10 @@ internal class FloatingControls(
     }
 
     private val pause = action("暂停识别", mint) { onPauseChanged(!paused) }
+    private val retry = action("重新检测", mint) {
+        expand(false)
+        onRetry()
+    }.apply { visibility = GONE }
     private val stop = action("停止共享", Color.rgb(255, 193, 174), onStop)
     private val save = action("保存诊断图", gold, onSave).apply { visibility = GONE }
     private val status = TextView(context).apply {
@@ -129,6 +134,7 @@ internal class FloatingControls(
         orientation = VERTICAL
         addView(status, LayoutParams(LayoutParams.MATCH_PARENT, dp(26)))
         val row = LinearLayout(context)
+        row.addView(retry, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         row.addView(pause, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         row.addView(save, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.25f))
         row.addView(stop, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -230,6 +236,12 @@ internal class FloatingControls(
         if (expanded) expand(true)
     }
 
+    fun enableRetry(enabled: Boolean) {
+        if ((retry.visibility == VISIBLE) == enabled) return
+        retry.visibility = if (enabled) VISIBLE else GONE
+        if (expanded) expand(true)
+    }
+
     private fun expand(open: Boolean) {
         removeCallbacks(fold)
         val wasOpen = expanded
@@ -247,7 +259,11 @@ internal class FloatingControls(
         }
         handle.background = if (small) dock else circle
         handle.layoutParams = LayoutParams(if (small) tab else size, size)
-        params.width = if (open) minOf(dp(if (save.visibility == VISIBLE) 338 else 260),
+        params.width = if (open) minOf(dp(when {
+            retry.visibility == VISIBLE -> 372
+            save.visibility == VISIBLE -> 338
+            else -> 260
+        }),
             screenWidth - pad * 2) else if (small) tab else size
         params.height = if (open) dp(72) else size
         params.y = params.y.coerceAtMost(maxOf(0, screenHeight - params.height))

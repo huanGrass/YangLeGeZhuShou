@@ -198,7 +198,7 @@ function choose(v,mem,opt,stock,reportScores) {
         const beam=transfer ? {...opt,transferCost:opt.transfer.cost} : opt;
         // Only the ordinary mapped search can supply a live multi-pick hint.
         // Keep the prefix separate from the per-first-pick score ranking.
-        const prefix=opt.nativeBeam && reportScores ? [] : null;
+        const prefix=opt.trackPrefix && reportScores ? [] : null;
         const chosen=scoreBeam(mem,v,paths,depth,prefix?{...beam,route:prefix}:beam,links,odds,values);
         reportScores?.(values,'beam',prefix);
         if(chosen>=0 && prevent) deferred=cards[chosen].id;

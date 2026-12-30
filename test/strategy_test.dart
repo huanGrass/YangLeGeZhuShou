@@ -2466,6 +2466,65 @@ globalThis.advise=message=>{
     expect(r['repeated']['cleared'], paid['cleared']);
   }, skip: skip);
 
+  test('only a confirmed blind run can skip a site after a lightning reward',
+      () {
+    final engine = create();
+    Json shot(int step, int offset, int face, List<int> hand) => {
+          ...view([
+            for (int i = 0; i < 8; i++)
+              card(120 + 120 * (i % 4), 400 + 160 * (i ~/ 4), i + 1),
+            if (step < 10) {...card(160 + 40 * (step % 2), 200, 17), 'gold': 4},
+            {...card(200 + offset, 720, face), 'blind': true},
+          ], hand),
+          'pitch': 80,
+        };
+
+    for (int i = 0; i < 10; i++) {
+      final result = engine.evaluate(shot(i, 0, 3, List.filled(i % 3, 17)));
+      expect(result['collected'], i);
+      expect(result['paid'], isFalse);
+    }
+    final reward = engine.evaluate(shot(10, 0, 3, []));
+    expect(reward['paid'], isTrue);
+    expect(reward['cleared'], 12);
+
+    void waiting(Json input, int step) {
+      final saved = engine.read('round-v1.json');
+      final result = engine.evaluate(input);
+      expect(result['outOfSync'], isTrue);
+      expect(result['steps'], step);
+      expect(engine.read('round-v1.json'), saved);
+    }
+
+    expect(engine.evaluate(shot(11, 10, 4, [3]))['steps'], 11);
+    waiting(shot(12, 30, 4, [3, 4]), 11); // One prior step is insufficient.
+    expect(engine.evaluate(shot(12, 20, 5, [3, 4]))['steps'], 12);
+
+    Json jump() => shot(13, 40, 5, [3, 4, 5]);
+    waiting(shot(13, 0, 5, [3, 4, 5]), 12); // Opposite direction.
+    waiting(shot(13, 40, 5, [3, 4, 1]), 12);
+    final pan = jump();
+    for (final c in pan['cards'] as List) {
+      if (!c['blind']) c['x'] += 7;
+    }
+    waiting(pan, 12);
+    final missing = jump();
+    (missing['cards'] as List).removeAt(2);
+    waiting(missing, 12);
+
+    engine.close();
+    final resumed = engine.evaluate(jump());
+    expect(resumed['steps'], 13);
+    expect(resumed['collected'], 10);
+    expect(resumed['restoredItems'], isNotNull);
+    expect(resumed['paid'], isTrue);
+    engine.close();
+    final repeated = engine.evaluate(jump());
+    expect(repeated['restoredItems'], isNotNull);
+    expect(repeated['steps'], 13);
+    expect(repeated['cleared'], 12);
+  }, skip: skip);
+
   test('lightning payout drops the exposure penalty and favors revival', () {
     final runtime = PolicyRuntime({
       ...sources,

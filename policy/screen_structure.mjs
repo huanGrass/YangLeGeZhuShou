@@ -270,7 +270,7 @@ export class Remaining {
         if(this.estimateDepth && this.path){
             // A payout changes the board, but the positions already dug
             // through still locate the deeper piles. Keep the fresh IDs.
-            const values=surfacePressure(view.cards,this.locate,this.path);
+            const values=surfacePressure(view.cards,this.locate,this.path,true);
             m.scoredWork=true;
             m.pressure=()=>index.map(j=>j<0?0:values[j]);
             return;

@@ -72,8 +72,8 @@ class Planner {
         return;
       }
       final reply = message[0] as SendPort;
+      final b = message[1] as Board?;
       try {
-        final b = message[1] as Board?;
         final opts = message[2] as Map;
         final result = b == null
             ? play.finish(
@@ -88,7 +88,11 @@ class Planner {
       } catch (e) {
         final retry = e == 'patterns' || e == 'motion';
         if (!retry) play.engine.closeRound();
-        reply.send(retry ? e : 'planner');
+        if (e == 'patterns' && b?.patternConflict != null) {
+          reply.send(b!.patternConflict);
+        } else {
+          reply.send(retry ? e : 'planner');
+        }
       }
     });
   }
@@ -112,6 +116,10 @@ class Planner {
         }
         return true;
       }).timeout(const Duration(seconds: 26));
+      if (answer is PatternConflict) {
+        b?.patternConflict = answer;
+        throw 'patterns';
+      }
       if (answer is String) throw answer;
       final map = Map<String, dynamic>.from(answer as Map);
       _bank = map.remove("_bank") as Uint8List?;

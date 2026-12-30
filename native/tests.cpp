@@ -1,4 +1,6 @@
 #include "tiles.h"
+#include "scan_pixels.hpp"
+#include "ten_solver.hpp"
 #include <algorithm>
 #include <iostream>
 #include <cmath>
@@ -686,7 +688,163 @@ void hiddenSpecials() {
         }
     }
 }
+static void tenTests(){
+    // Synthetic sparse grid. A plain panel and a covered digit are not
+    // evidence for a playable number board.
+    constexpr int w=650,h=1120;
+    std::vector<uint8_t> pixels(w*h*4,255);
+    auto fill=[&](int x,int y,int width,int height,int color){
+        for(int row=y;row<y+height;row++)for(int col=x;col<x+width;col++){
+            auto p=&pixels[(row*w+col)*4];
+            p[0]=color>>16;p[1]=color>>8;p[2]=color;
+        }
+    };
+    fill(0,0,w,h,0x47ba82);
+    fill(62,146,525,825,0xd99540);
+    check(tiles::read(pixels.data(),w,h).ten.empty(),"plain orange panel");
+    for(int i:{0,159}){
+        int x=100+50*(i%10),y=184+50*(i/10);
+        fill(x-18,y-18,37,37,0xfdfbee);
+        fill(x-5,y-8,12,3,0);
+        for(int j=3;j<16;++j)fill(x+3-int(std::round((j-3)*7./12)),y-8+j,4,1,0);
+    }
+    auto read=tiles::read(pixels.data(),w,h);
+    check(read.ten=="7"+std::string(158,'0')+"7" && read.trayY==0 && read.cards.empty(),
+          "sparse number board has no tray");
+    check(tiles::hasMiniGameLayout(pixels.data(),w,h),"generic window recognizes number board");
+    fill(95,176,12,16,0xfdfbee);
+    check(tiles::read(pixels.data(),w,h).ten.empty(),"do not turn an unreadable digit into a gap");
+    // The three across the top would strand 9, 6, 5. All three columns work.
+    ten::Grid trap{};
+    trap[0]=1;trap[1]=4;trap[2]=5;
+    trap[10]=9;trap[11]=6;trap[12]=5;
+    check(ten::solve(trap,1,100).score==3,"greedy counterexample");
+    check(ten::solve(trap,64,100).score==6,"search preserves all pairs");
+    ten::Grid gaps{};
+    gaps[0]=1;gaps[159]=9;
+    ten::Move moves[55*16];
+    check(ten::enumerate(gaps,moves)==1 && moves[0].points==2 &&
+          moves[0].area==160,"count cells, not area");
+    gaps[4]=1;
+    check(ten::enumerate(gaps,moves)==1 && moves[0].first==4,
+          "cannot skip a number in the middle of a rectangle");
+    gaps.fill(0);
+    gaps[9]=4;gaps[10]=6;gaps[19]=1;
+    check(ten::enumerate(gaps,moves)==0,"no row wrap");
+    uint8_t pairs[160]{};
+    check(tile_ten_solve(gaps.data(),pairs,160)==0,"zero score without a move");
+    gaps[10]=11;
+    check(tile_ten_solve(gaps.data(),pairs,160)==-1,"reject invalid digit");
+    gaps.fill(5);
+    check(tile_ten_solve(gaps.data(),pairs,159)==-1,"reject short output");
+    check(tile_ten_solve(gaps.data(),pairs,160)==80,"maximum route length");
+
+    // Digits only. The opening search must find its own witness, without a
+    // replay or the random-repair fallback. Time the release build separately.
+    const std::string openingDigits =
+        "4714318762" "1618438153" "5729866612" "4113619447"
+        "9567118658" "5618196254" "9492663227" "9319136716"
+        "5583738849" "3362878431" "1325685581" "9524841917"
+        "4329478647" "8732239985" "6668367997" "5532366346";
+    ten::Grid opening{};
+    for(int i=0;i<160;i++)opening[i]=uint8_t(openingDigits[i]-'0');
+    check(!ten::high::opening(opening,ten::Clock::now()).count,"expired opening budget");
+    const auto witness=ten::high::opening(opening,ten::Clock::now()+std::chrono::seconds(5));
+    check(witness.score>=139,"high score from opening digits");
+    int erased=0;
+    for(int i=0;i<witness.count;i++){
+        const auto& m=witness.steps[i];
+        int total=0;
+        for(int k=0;k<160;k++){
+            if(k/10<m.first/10||k/10>m.last/10||k%10<m.first%10||k%10>m.last%10)continue;
+            total+=opening[k];
+            erased+=opening[k]!=0;
+            opening[k]=0;
+        }
+        check(total==10,"independent replay of high score");
+    }
+    check(erased==witness.score,"opening score counts every erased digit exactly once");
+    check(!ten::high::opening(opening,ten::Clock::now()+std::chrono::seconds(1)).count,
+          "partial boards stay on the repair path");
+
+    // Check the compressed search against brute force for varied empty cells.
+    std::minstd_rand rng(73);
+    for(int trial=0;trial<28;++trial){
+        ten::Grid board;
+        for(auto& d:board)d=rng()%5>trial%5 ? uint8_t(1+rng()%9) : 0;
+        int count=ten::enumerate(board,moves),expected=0;
+        for(int a=0;a<160;++a)for(int b=a;b<160;++b){
+            if(b%10<a%10)continue;
+            int sum=0,n=0,edges=0;
+            for(int i=a;i<=b;i++){
+                if(i%10<a%10 || i%10>b%10 || !board[i])continue;
+                sum+=board[i];++n;
+                if(i/10==a/10)edges|=1;
+                if(i/10==b/10)edges|=2;
+                if(i%10==a%10)edges|=4;
+                if(i%10==b%10)edges|=8;
+            }
+            if(sum!=10 || edges!=15)continue;
+            ++expected;
+            check(std::any_of(moves,moves+count,[&](ten::Move m){
+                return m.first==a && m.last==b && m.points==n;
+            }),"missing legal rectangle");
+        }
+        check(count==expected,"duplicate or invalid rectangle");
+        // Pool replacement, local repairs and the final reordering must
+        // preserve the exact cells scored, including on sparse endgames.
+        // Exercise both racing searches on several boards without testing
+        // wall-clock times or requiring a particular winner.
+        auto route=trial<3 ? ten::live(board) : ten::nearby(board,ten::solve(board,128,100));
+        auto before=std::count(board.begin(),board.end(),0);
+        for(int j=0;j<route.count;++j){
+            const auto& move=route.steps[j];
+            check(ten::possible(board,move),"invalid repaired rectangle");
+            for(int i=move.first;i<=move.last;++i)
+                if(i%10>=move.first%10 && i%10<=move.last%10)board[i]=0;
+        }
+        check(std::count(board.begin(),board.end(),0)-before==route.score,
+              "repaired route score matches actual removals");
+        check(!ten::enumerate(board,moves),"repaired route finishes the board");
+    }
+}
+
+void projectionPixels() {
+    std::vector<uint8_t> packed;
+    // Last row ends at its last pixel. Padding must never become artwork.
+    const uint8_t small[] = {0,10,20,255, 40,50,60,255, 99,99,99,99,
+                             80,90,100,255, 120,130,140,255};
+    check(tiles::scanPixels(small,19,2,2,12,2,2,packed)==nullptr,"short plane");
+    check(tiles::scanPixels(small,20,2,2,7,2,2,packed)==nullptr,"short stride");
+    check(tiles::scanPixels(small,8,2,1,8,2,1,packed)==small,"packed plane without scaling");
+    auto pixels=tiles::scanPixels(small,20,2,2,12,2,2,packed);
+    check(pixels && pixels[8]==80 && pixels[14]==140,"remove padding only");
+    pixels=tiles::scanPixels(small,20,2,2,12,1,1,packed);
+    check(pixels && pixels[0]==60 && pixels[1]==70 && pixels[2]==80 && pixels[3]==255,
+          "interpolate four channels at pixel centres");
+
+    // A cropped or incorrectly strided read misses the right and bottom edges.
+    constexpr int w=1440,h=3200,stride=w*4+64;
+    std::vector<uint8_t> plane((h-1)*stride+w*4,0);
+    for(int y:{0,1,h-2,h-1})for(int x:{0,1,w-2,w-1}){
+        auto corner=plane.data()+y*stride+x*4;
+        corner[0]=x>1?210:10;
+        corner[1]=y>1?220:20;
+        corner[3]=255;
+    }
+    pixels=tiles::scanPixels(plane.data(),plane.size(),w,h,stride,900,2000,packed);
+    check(pixels && packed.size()==900*2000*4,"full size Android plane");
+    for(int y:{0,1999})for(int x:{0,899}){
+        auto corner=pixels+(y*900+x)*4;
+        check(corner[0]==(x?210:10) && corner[1]==(y?220:20) && corner[3]==255,
+              "all four corners survive scaling");
+    }
+    check(plane[(h-1)*stride+(w-1)*4]==210,"source plane retained");
+}
+
 int main() {
+    projectionPixels();
+    tenTests();
     tintedLightning();
     narrowColorFrame();
     coveredColorFrames();

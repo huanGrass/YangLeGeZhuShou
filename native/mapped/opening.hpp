@@ -3,17 +3,41 @@
 
 namespace tiles::mapped {
 
-// The two groups are joined by a shallow cover. Saving one cover for
-// later keeps exposed matching cards available while we work down the
-// other group. This ranking estimates the cost of alternatives from the
-// current view. It never adds an unknown face to a possible clear.
+// Saving the cover of one group keeps matching cards available while we
+// work down another. The ranking never adds an unknown face to a clear.
 struct PileOpening {
     static constexpr int width = 28, horizon = 14, stop = 165;
     static constexpr float discount = 0.990796924f;
-    static bool applies(const Public& p, bool paired) {
-        return paired && p.mode == Ordinary && p.active > stop && p.active <= 285 && p.tray.n < 7 &&
-               p.items.revive;
+    static bool applies(const Public& p, bool paired, bool branches = false) {
+        return (branches || (paired && p.active <= 285)) && p.mode == Ordinary && p.active > stop &&
+               p.tray.n < 7 && (p.items.revive || (branches && p.items.move && p.tray.n < 6));
     }
+
+    // The template marks the core rows to keep and those to open first.
+    // A blocker shared between the two groups gets credit in
+    // proportion to the number of distinct positions it can uncover.
+    struct Branches {
+        Mask main{}, sides{};
+        bool read(const Layout& g, const int32_t* slots, bool pairedCover = false) {
+            main = sides = {};
+            for (int i = 0; i < g.n; ++i) {
+                const bool large = slots[i] & (1 << 16), small = slots[i] & (1 << 17);
+                if (!large && !small) continue;
+                if ((large && small) || g.slot[i].blind) return false;
+                (large ? main : sides).set(i);
+            }
+            const int kept = main.count(), first = sides.count();
+            if (pairedCover) return kept == first && first >= 40 && first % 2 == 0;
+            return first >= 20 && kept > first;
+        }
+        float difference(const Slot& s, int i) const {
+            Mask reachable = s.below;
+            reachable.set(i);
+            const int a = (reachable & main).count(), b = (reachable & sides).count();
+            return a + b ? float(a - b) / (a + b) : 0.f;
+        }
+    };
+    const Branches* branches = nullptr;
 
     // Span is the greatest number of ancestors of this tile or any
     // descendant. Include the cover of each deep stack, not the blind piles.
@@ -36,7 +60,9 @@ struct PileOpening {
         }
         return ymax - ymin >= xmax - xmin;
     }
-    void inspect(const Public& p) {
+    void inspect(const Public& p, const Branches* groups = nullptr) {
+        branches = groups;
+        if (branches) return;
         vertical = verticalAxis(*p.g);
         int low = 4097, high = -4097;
         p.live.each([&](int i) {
@@ -102,7 +128,7 @@ struct PileOpening {
             if (fork) gain += 0.157030925f;
             // Prefer exposing the shorter side. Keep the other pile's
             // already visible matches available for longer.
-            gain -= 14.2214775f * difference(s);
+            gain -= 14.2214775f * (branches ? branches->difference(s, i) : difference(s));
             if (s.height > 0 && s.height < 12) gain += 1.35575521f;
             if (fork && !open) gain -= 0.52210778f;
         } else if (!s.blind) {

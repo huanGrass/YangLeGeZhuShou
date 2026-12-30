@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tile_snapshot/diagnostic.dart';
+import 'package:tile_snapshot/failure.dart';
 import 'package:tile_snapshot/home.dart';
 import 'package:tile_snapshot/main.dart';
 import 'package:tile_snapshot/planner.dart';
@@ -16,7 +17,8 @@ class _Projection extends MethodChannel {
 
   Future<dynamic> Function(MethodCall)? handler;
   final requests = <(String, int)>[];
-  final pixels = Uint8List(320 * 590 * 4)
+  final commands = <String>[];
+  var pixels = Uint8List(320 * 590 * 4)
     ..[0] = 73
     ..[3] = 255;
   bool superseded = false;
@@ -28,6 +30,10 @@ class _Projection extends MethodChannel {
 
   @override
   Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    if (method == 'stopLive' || method == 'startLive') {
+      commands.add(method);
+      return null;
+    }
     requests.add((method, arguments as int));
     return superseded ? null : pixels as T;
   }
@@ -66,6 +72,7 @@ class _Projection extends MethodChannel {
 }
 
 class _Scoring extends Planner {
+  bool returned = false;
   Map<String, dynamic> advice = {'verifiedSteps': 69, 'index': 0};
   bool fail = false;
   Completer<void>? calculating;
@@ -75,6 +82,7 @@ class _Scoring extends Planner {
   Future<Map<String, dynamic>> send(Board? b,
       [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
     progress?.call(PlanStage.match, null);
+    returned = options['returned'] == true;
     progress?.call(PlanStage.match, 12);
     progress?.call(PlanStage.score, null);
     if (calculating != null) await calculating!.future;
@@ -98,6 +106,87 @@ void main() {
 
   AssistantHome home(WidgetTester t) =>
       t.widget<AssistantHome>(find.byType(AssistantHome));
+
+  testWidgets(
+      'Android saves the original projection and keeps scan coordinates',
+      (t) async {
+    await start(t);
+    const width = 1080, height = 2400;
+    final pixels = service.pixels = Uint8List(width * height * 4);
+    final corners = [0, width - 1, width * (height - 1), width * height - 1];
+    for (final (i, corner) in corners.indexed) {
+      pixels[4 * corner] = 101 + i;
+      pixels[4 * corner + 3] = 255;
+    }
+    final result = await service.send('liveBoard', {
+      'id': 35,
+      'captureWidth': width,
+      'captureHeight': height,
+      'w': 900,
+      'h': 2000,
+      'json': jsonEncode({
+        'w': 900,
+        'h': 2000,
+        'trayY': 1642,
+        'trayWidth': 843,
+        'failedSlot': 1,
+        'error': 'slot',
+        'reason': 'rim',
+        'hand': [],
+        'cards': [],
+      }),
+    });
+    expect(result['diagnostic']['slot'], [88, 1702, 120]);
+    expect(service.requests, [('errorPixels', 35)]);
+    await service.send('liveStopped');
+    await t.pump();
+    final report = Diagnostic(home(t).issue!, {}, 11);
+    expect(report.facts, contains('屏幕采集 1080×2400'));
+    expect(report.facts, contains('识别 900×2000'));
+    final frame = report.issue.frame!;
+    expect(frame.pixels, same(pixels));
+    expect(frame.board.width, 900);
+    expect(
+        report.issue.withPixels(frame.board, Uint8List(900 * 2000 * 4)).frame,
+        isNull);
+    await t.runAsync(() async {
+      for (final diagnostic in [false, true]) {
+        final png =
+            diagnostic ? await report.encode() : await encodeFailure(frame);
+        final codec = await ui.instantiateImageCodec(png);
+        final image = (await codec.getNextFrame()).image;
+        expect(image.width, width);
+        expect(image.height, diagnostic ? greaterThan(height) : equals(height));
+        final data = (await image.toByteData())!;
+        for (final (i, corner) in corners.indexed) {
+          expect(data.getUint8(4 * corner), 101 + i);
+        }
+        image.dispose();
+        codec.dispose();
+      }
+    });
+  });
+
+  testWidgets('a warning before board delivery keeps the original pixel size',
+      (t) async {
+    await start(t);
+    final pixels = Uint8List(960 * 2133 * 4);
+    await service.send('liveWarning', {
+      'id': 12,
+      'cause': 'timeout',
+      'text': '提示更新超时',
+      'w': 900,
+      'h': 2000,
+      'captureWidth': 960,
+      'captureHeight': 2133,
+      'pixels': pixels,
+    });
+    await t.pump();
+    final frame = home(t).issue!.frame!;
+    expect(frame.pixels, same(pixels));
+    expect(frame.board.captureHeight, 2133);
+    expect(frame.board.height, 2000);
+  });
 
   testWidgets('P05 captures a running score and the matching parsed board',
       (t) async {
@@ -260,6 +349,29 @@ void main() {
     expect(issue.timing!.text, contains('图案匹配 12 ms'));
   });
 
+  testWidgets(
+      'rotation invalidates in-flight advice and resumes at the saved game',
+      (t) async {
+    await start(t);
+    await service.scan(1);
+    planner.calculating = Completer<void>();
+    final pending = service.scan(2);
+    await t.pump();
+    await service.send('liveLandscape', true);
+    planner.calculating!.complete();
+    expect(await pending, isNull);
+    expect(await service.scan(3), isNull);
+    await service.send('liveLandscape', false);
+    expect(await service.scan(4), isNotNull);
+    expect(planner.returned, true);
+    await service.send('livePaused', true);
+    await service.send('liveLandscape', true);
+    await service.send('liveLandscape', false);
+    expect(await service.scan(5), isNull);
+    await service.send('liveStopped');
+    await t.pump();
+  });
+
   testWidgets('Android pending move uses the ten second window', (t) async {
     await start(t);
     planner.advice = {'awaitingMove': true, 'outOfSync': true};
@@ -371,5 +483,62 @@ void main() {
     await t.pump();
     expect(home(t).issue!.code, 'C02');
     expect(home(t).issue!.frame, isNull);
+  });
+
+  testWidgets('projection checks keep progress and discard unrelated pixels',
+      (t) async {
+    await start(t);
+    await service.scan(1);
+    var id = 2;
+    for (final (cause, code, step) in [
+      ('noFrame', 'C01', '其他录屏'),
+      ('projection', 'C02', '屏幕共享保护'),
+      ('noBoard', 'C04', '第二关'),
+      ('hiddenProjection', 'C05', '切到前台'),
+      ('coveredProjection', 'C06', '屏幕共享保护'),
+    ]) {
+      await service.send('liveWaiting');
+      await service.send('liveWarning', {
+        'id': id++,
+        'cause': cause,
+        'text': '共享自检',
+        'pixels': service.pixels,
+        'timing': {'phase': 'projection', 'wait': 15000, 'total': 15000},
+      });
+      await t.pump();
+      final issue = home(t).issue!;
+      expect(issue.code, code);
+      expect(issue.detail, contains(step));
+      expect(issue.frame, isNull);
+      expect(find.text('重新授权'), findsOneWidget);
+      expect(find.text('保存异常截图'), findsNothing);
+      expect(home(t).stats['verifiedSteps'], 69);
+      await service.scan(id++);
+      await t.pump();
+      expect(planner.returned, true);
+      expect(home(t).issue, isNull);
+      expect(find.text('重新授权'), findsNothing);
+      expect(service.commands, isEmpty);
+    }
+  });
+
+  testWidgets('new consent needs a user tap and a stopped session', (t) async {
+    await start(t);
+    await service.send('liveWarning', {'cause': 'noFrame', 'text': '未收到画面'});
+    await t.pump();
+    final renew = home(t).onReauthorize!;
+    renew();
+    renew();
+    await t.pump();
+    expect(service.commands, ['stopLive']);
+    await service.send('liveStopped');
+    await t.pump();
+    expect(service.commands, ['stopLive', 'startLive']);
+    await service.send('liveStopped', '未共享屏幕，提示未启动。');
+    await t.pump();
+    expect(home(t).running, isFalse);
+    expect(home(t).starting, isFalse);
+    expect(home(t).notice, contains('未共享屏幕'));
+    expect(service.commands, ['stopLive', 'startLive']);
   });
 }

@@ -194,8 +194,22 @@ function insert(tray,face){
 }
 const same=(a,b)=>a.length===b.length && a.every((x,i)=>x===b[i]);
 
-// A live route never supplies evidence for a move. checkGap still has to
-// identify the removed tiles and tray from the two real observations.
+// Two exposed matches can finish a triple and restore the preceding
+// tray. If the new tops could also reproduce the old screen, the next
+// capture might look like an undo. Ask for an intermediate view instead.
+function couldLookLikeUndo(game,removed,hand){
+    const before=game.beforePick;
+    if(!before || !game.session.lastPick || !same(hand,before.tray))return false;
+    const {slots,taken,pitch}=game.round;
+    const live=i=>!taken.has(i) && !removed.includes(i);
+    const tops=slots.filter((s,i)=>live(i) && !s[3].some(live));
+    const prior=before.cards.filter(c=>!c.reserve && !c.parents.length);
+    return tops.length===prior.length && prior.every(c=>tops.some(([x,y])=>
+        Math.max(Math.abs(x-c.x),Math.abs(y-c.y))<.14*pitch));
+}
+
+// Only offer targets already visible in the original image. A saved
+// prefix can guide matching, but cannot prove that a tile was picked.
 export function visiblePicks(game,result){
     const s=game.session,frame=game.frame;
     if(!game.matched || !s.mappedOrdinary || !s.prefix?.length || !frame ||
@@ -208,7 +222,8 @@ export function visiblePicks(game,result){
        tray.includes(17))return null;
     // Leave the three stationary board tiles required for gap verification.
     const limit=Math.min(6,cards.filter(c=>!c.reserve && !c.parents.length).length-3);
-    const picks=[];
+    const picks=[],removed=[];
+    const recheck=s.observation.v.active<=165;
     let hand=tray,keep=0;
     for(const i of s.prefix){
         if(picks.length>=limit)break;
@@ -216,11 +231,18 @@ export function visiblePicks(game,result){
         if(!c || c.blind || c.reserve || c.parents.length || !Number.isInteger(source) ||
            picks.includes(source) || (!picks.length && source!==result.index))break;
         const next=insert(hand,c.face);
+        const clear=next.length<hand.length;
         if(next.length>=7)break;
+        // At four occupied slots, only continue a late group if the next
+        // visible pick clears immediately. Never override the first choice.
+        if(recheck && picks.length && hand.length>=4 && !clear)break;
+        removed.push(c.slot);
+        if(removed.length>=2 && couldLookLikeUndo(game,removed,next))break;
         picks.push(source);
-        // Continue through ordinary clears, but do not end on a crowded
-        // tray unless the last pick itself completed a triple.
-        if(next.length<hand.length || next.length<=4)keep=picks.length;
+        if(clear || next.length<=4)keep=picks.length;
+        // Keep longer groups in the opening. Later, look at the actual
+        // board after a triple before choosing how to use the free slots.
+        if(recheck && clear)break;
         hand=next;
     }
     return keep>=2?picks.slice(0,keep):null;
@@ -275,16 +297,54 @@ function measuredStep(c,t,pitch) {
         b.every(([x,y],i)=>x+dx===a[i+1][0] && y+dy===a[i+1][1]);
 }
 
-export function checkGap(game,input,extended=false) {
+// A transfer can settle while an ad hides the board. Require independent
+// button evidence, and only accept one ordering of the visible removals.
+// Never manufacture a screenshot for the missing intermediate hand.
+function transferPath(from,to,removed,reserve,item){
+    const before=item==='revive' ? 7-from.length : 0;
+    if(before<0 || before>1 || removed.length<=before ||
+       removed.length>2 || (before && removed.length!==2))return null;
+    const orders=removed.length===1 ? [removed] : [removed,removed.slice().reverse()];
+    let match=null;
+    for(const order of orders){
+        const hand=before ? insert(from,order[0].card.face) : from;
+        if(hand.length<3 || (item==='revive' ? hand.length!==7 : hand.length>=7) ||
+           !same(hand.slice(0,3).sort(),reserve))continue;
+        let tray=hand.slice(3);
+        const gap=before ? [{...order[0],tray:from}] : [];
+        for(const step of order.slice(before)){
+            gap.push({...step,tray});
+            tray=insert(tray,step.card.face);
+        }
+        if(!same(tray,to))continue;
+        if(match)return null;
+        match={gap,item,hand,transferAt:before};
+    }
+    return match;
+}
+
+export function checkGap(game,input,extended=false,problem=null,expected=null) {
     const old=game.frame?.view, s=game.session, h=game.history;
+    // A failed probe must never modify the input (it may be checkpointed).
+    // Report only the rejected rule and normalized tile position.
+    const reject=(check,c)=>{
+        if(problem)problem.failure={check,...(c && !c.reserve ? {site:[c.x,c.y]} : {})};
+        return null;
+    };
     if(!old || game.simulating || input.confirmPick!=null || input.pendingShuffle ||
        input.victory || game.paid || h?.pendingReveal!=null ||
-       s.mode!=='ordinary' || s.activeGold || s.world?.colors.known.size ||
-       Math.abs(s.pitch-input.pitch)>4)return null;
-    const revive=extended && input.moveStillLit && s.items.revive && s.items.move_out &&
-        input.items.move_out && !input.reviveUncertain && !input.reviveOverride &&
-        !old.cards.some(c=>c.reserve) && input.tray.length===4 && old.tray.length<=5;
-    if(input.spent?.length && !(revive && input.spent.length===1 && input.spent[0]==='revive'))return null;
+       s.mode!=='ordinary' || s.activeGold || s.world?.colors.known.size)return null;
+    if(Math.abs(s.pitch-input.pitch)>4)return reject('scale');
+    const emptyReserve=extended && !input.reviveUncertain && !input.reviveOverride &&
+        !old.cards.some(c=>c.reserve);
+    const lit=emptyReserve && input.moveStillLit && s.items.revive && s.items.move_out && input.items.move_out;
+    const revive=lit && input.tray.length===4 && old.tray.length<=5;
+    const afterRevive=lit && old.tray.length>=6 && [2,5].includes(input.tray.length);
+    const afterMove=emptyReserve && s.items.move_out && input.items.move_out===false &&
+        input.spent?.includes('move_out') && old.tray.length>=3 && old.tray.length<7;
+    const transfer=afterRevive ? 'revive' : afterMove ? 'move_out' : null;
+    if(input.spent?.length && (input.spent.length!==1 ||
+       input.spent[0]!== (revive ? 'revive' : transfer)))return reject('tool');
     if(extended && (input.colorFaces?.length || s.detected || input.returned && !input.tray.length))return null;
     const special=c=>c.marked || c.gold!=null || c.face<1 || c.face>16 || c.stack?.bolts?.length;
     if(old.cards.some(special)||input.cards.some(special)||
@@ -295,7 +355,7 @@ export function checkGap(game,input,extended=false) {
     if(extended && !input.tray.length &&
        remaining.size>old.cards.filter(c=>!c.parents.length && !c.reserve).length+2)return null;
     let reserve=null;
-    if(revive){
+    if(revive || transfer){
         const row=[...remaining].filter(c=>c.reserve).sort((a,b)=>a.x-b.x);
         if(row.length!==3 || row.some((c,i)=>c.blind || Math.abs(c.y-row[0].y)>.06*s.pitch ||
            i && Math.abs((c.x-row[i-1].x)/s.pitch-1)>.35) ||
@@ -303,81 +363,116 @@ export function checkGap(game,input,extended=false) {
         reserve=row.map(c=>c.face).sort();
         for(const c of row)remaining.delete(c);
     }
-    const removed=[];
+    const removed=[], weakEdges=[];
+    // An isolated blind flag without a measured rim/path is not evidence
+    // of a slide. Only a full, ordinary template can resolve these flags.
+    const canVerify=t=>game.matched && s.mappedOrdinary && !input.colorFaces?.length && !t.reserve &&
+        !t.rim && !t.stack && !reserve && !input.spent?.length && !game.pendingRepeat;
     const {v,index}=s.observation;
-    let anchors=0, extraProof=!!revive;
+    let anchors=0, extraProof=!!reserve;
     for(const [i,c] of old.cards.entries()){
         if(c.parents.length)continue;
         const near=[...remaining].filter(t=>!!t.reserve===!!c.reserve && dist(t,c)<(c.blind ? .075 : .10));
-        if(near.length>1)return null;
+        if(near.length>1)return reject('overlap',c);
         if(near.length){
             const [t]=near;
             // The previous view uses the map's stack flag; the new scan is
             // still raw. A two-tile stack may have no measurable stripes.
             // Only reconcile an unchanged mapped top with no edge evidence
             // on either side. The full projection below still has to agree.
-            if(!!c.blind!==!!t.blind && !(game.matched && s.mappedOrdinary &&
-               c.blind && !c.reserve && game.round.slots[c.slot]?.[2] &&
-               t.face===c.face && dist(t,c)<=.035 &&
-               !c.rim && !c.stack && !t.rim && !t.stack))return null;
+            if(!!c.blind!==!!t.blind){
+                if(!game.matched || !s.mappedOrdinary || c.reserve ||
+                   !!c.blind!==game.round.slots[c.slot]?.[2] ||
+                   t.face!==c.face || dist(t,c)>.035 ||
+                   c.rim || c.stack || t.rim || t.stack)return reject('stackFlag',t);
+                if(t.blind){
+                    if(!canVerify(t))return reject('stackFlag',t);
+                    weakEdges.push({tile:t,prior:c.slot});
+                }
+            }
             remaining.delete(t);
             if(t.face===c.face){
                 if(extended && c.blind && (dist(t,c)>.035 ||
                    c.stack?.remaining!==t.stack?.remaining || c.rim?.count!==t.rim?.count))return null;
-                if(!t.reserve && (!extended || !c.blind && dist(t,c)<.04))anchors++;
+                if(!t.reserve && !(t.blind && !c.blind) &&
+                   (!extended || !c.blind && dist(t,c)<.04))anchors++;
                 continue;
             }
-            if(!extended || c.blind || c.reserve || dist(t,c)>=.04)return null;
+            if(!extended || c.blind || c.reserve || dist(t,c)>=.04)return reject('changed',c);
             extraProof=true;
         }
         const observed=v.cards[index.indexOf(i)];
         if(c.reserve || !observed?.ready || observed.face!==c.face)return null;
         removed.push({card:c,id:observed.id});
     }
-    if(anchors<3 || removed.length<2 || removed.length>15)return null;
+    if(anchors<3)return reject('anchors');
+    if(removed.length<(transfer ? 1 : 2) || removed.length>15)return reject('count');
     for(const {card:c} of removed){
-        if(removed.some(t=>t.card!==c && dist(c,t.card)<.85))return null;
+        if(removed.some(t=>t.card!==c && dist(c,t.card)<.85))return reject('overlap',c);
         if(!c.blind)continue;
         if(extended && c.stack){
             const next=[...remaining].filter(t=>measuredStep(c,t,s.pitch));
-            if(next.length!==1)return null;
+            if(next.length!==1)return reject('slide',c);
             remaining.delete(next[0]);
             extraProof=true;
             continue;
         }
         // Only one measured shift and exactly one less edge is admissible.
         const dx=c.rim?.dx;
-        if(!dx || !(c.rim.count>=2))return null;
+        if(!dx || !(c.rim.count>=2))return reject('slide',c);
         const shifted=[...remaining].filter(t=>t.blind && t.rim?.dx===dx &&
             t.rim.count===c.rim.count-1 && Math.abs(t.y-c.y)<s.pitch*.06 &&
             Math.abs((t.x-c.x)/s.pitch-dx/8)<.04);
-        if(shifted.length!==1)return null;
+        if(shifted.length!==1)return reject('slide',c);
         remaining.delete(shifted[0]);
     }
     for(const t of remaining){
-        if(t.blind || t.reserve || !removed.some(({card:c})=>{
+        if(t.blind){
+            if(!canVerify(t))return reject('stackNew',t);
+            weakEdges.push({tile:t});
+        }
+        if(t.reserve || !removed.some(({card:c})=>{
             if(c.blind)return false;
             const dx=Math.abs(c.x-t.x)/s.pitch,dy=Math.abs(c.y-t.y)/s.pitch;
             return Math.abs(Math.max(dx,dy)-.5)<.13 &&
                 (Math.min(dx,dy)<.13 || Math.abs(Math.min(dx,dy)-.5)<.13);
-        }))return null;
+        }))return reject(t.reserve?'tool':'exposure',t);
     }
     // The fallback must add new evidence. Never retry a rejected ordinary
     // gap with looser tray, anchor or map constraints.
     if(extended && (!extraProof || revive && removed.length!==7-old.tray.length))return null;
-    const gap=trayWitness(old.tray,input.tray,removed,reserve);
-    if(!gap)return null;
+    const split=transfer && transferPath(old.tray,input.tray,removed,reserve,transfer);
+    // A predicted prefix already supplies a legal tray path. Its exact
+    // set of disappearances must be independently visible. No intermediate
+    // image is manufactured and the group still has no inferred undo target.
+    let gap;
+    if(expected){
+        if(extended || removed.length!==expected.path.length ||
+           !expected.path.every(p=>removed.some(r=>r.card===p.card && r.id===p.id)))return null;
+        gap=expected.path;
+    }else gap=transfer ? split?.gap : trayWitness(old.tray,input.tray,removed,reserve);
+    if(!gap)return reject(transfer || reserve ? 'tool' : 'trayOrder');
     // An intervening ambiguous pick is still evidence of tray order.
     // Don't turn a contradictory pair of observations into a new history.
     if(extended && game.pendingRepeat &&
-       (!game.pendingRepeat.candidates.includes(gap[0].card) ||
+       (transfer || !game.pendingRepeat.candidates.includes(gap[0].card) ||
         !same(game.pendingRepeat.tray,gap[1].tray)))return null;
     let frame;
     if(game.matched){
         const taken=new Set(game.round.taken);
         for(const {card} of gap)taken.add(card.slot);
-        frame=game.round.project({...input,pitch:s.pitch},taken);
-        if(!frame)return null;
+        frame=game.round.project({...input,pitch:s.pitch},taken,expected?.surface);
+        if(!frame)return reject('layout');
+        // Require the same ordinary slot, or one exposed by these exact
+        // removals. Never reinterpret a mapped stack or mutate raw readings.
+        for(const {tile,prior} of weakEdges){
+            const c=frame.view.cards[frame.index.indexOf(input.cards.indexOf(tile))];
+            const slot=c && game.round.slots[c.slot];
+            if(!slot || slot[2] || c.parents.length ||
+               Math.max(Math.abs(tile.x-slot[0]),Math.abs(tile.y-slot[1]))>.05*s.pitch ||
+               (prior!=null ? c.slot!==prior :
+                   !removed.some(r=>slot[3].includes(r.card.slot))))return reject('stackSite',tile);
+        }
     }else{
         frame={view:input,index:input.cards.map((_,i)=>i)};
         // Verify the learned exposures without touching the live map.
@@ -387,6 +482,16 @@ export function checkGap(game,input,extended=false) {
             for(const {card} of gap)test.confirm(card);
             if(h?.original && copy(h,{round:test}).missingReveals(input).length)return null;
         }
+    }
+    if(split){
+        // Six tiles, a transfer and two missing picks can also mean a
+        // move-out before both picks. Keep that alternative only when it
+        // explains the same measured removals, reserve and ordered tray.
+        const alternate=afterRevive && old.tray.length===6 &&
+            transferPath(old.tray,input.tray,removed,reserve,'move_out');
+        const possibleMoveOut=!!alternate &&
+            alternate.gap.every((p,i)=>p.card===split.gap[i].card);
+        return {...split,frame,possibleMoveOut};
     }
     if(revive){
         const last=gap.at(-1);

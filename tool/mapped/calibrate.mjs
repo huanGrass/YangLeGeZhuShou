@@ -8,8 +8,8 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {strict as assert} from 'node:assert';
 import {ordinaryShape} from '../../policy/supply_policy.mjs';
-import {ordinaryPlans,profiles,twinPlans} from '../../policy/review_profiles.mjs';
-import {interlockedPiles,layoutKey} from '../../policy/template_review.mjs';
+import {profiles} from '../../policy/review_profiles.mjs';
+import {layoutKey,plansFor} from '../../policy/template_review.mjs';
 import {chooseReview} from './choose_review.mjs';
 
 export function describe(slots,geometry){
@@ -26,7 +26,7 @@ export function describe(slots,geometry){
         slots:template.map((s,i)=>[s[2]?'blind_box':'board',i+1,0]),
         parents:template.map(s=>s[3])
     });
-    const plans=interlockedPiles(shape)?twinPlans:ordinaryPlans;
+    const plans=plansFor(shape);
     const layout=layoutKey(template,80);
     assert(layout);
     // Recalibration should have to beat the plan installed on this board.

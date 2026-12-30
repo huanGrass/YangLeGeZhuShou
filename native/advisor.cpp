@@ -1,6 +1,7 @@
 #include "tiles.h"
 #include "mapped/engine.hpp"
 #include "mapped/visible_beam.hpp"
+#include "mapped/surface.hpp"
 #include "quickjs/quickjs.h"
 #include <chrono>
 #include <cstdlib>
@@ -46,11 +47,12 @@ static JSValue hostCall(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
     std::free(data);
     return result;
 }
-// The optional third buffer receives only the root comparison, by slot.
+// Optional outputs are root scores and the visible start of the selected
+// route, both indexed by template slot.
 // Scratch space stays local to this advisor.
 static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
     using namespace tiles::mapped;
-    if((n!=2 && n!=3) || !JS_IsArrayBuffer(args[0]) || !JS_IsArrayBuffer(args[1]))
+    if(n<2 || n>4 || !JS_IsArrayBuffer(args[0]) || !JS_IsArrayBuffer(args[1]))
         return JS_NewInt32(ctx,-1);
     auto* a=static_cast<Advisor*>(JS_GetContextOpaque(ctx));
     size_t bytes=0,length=0;
@@ -63,11 +65,18 @@ static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args
        length!=sizeof(state))return JS_NewInt32(ctx,-1);
     ReviewScores report;
     uint8_t* output=nullptr;
-    if(n==3 && JS_IsArrayBuffer(args[2])){
+    if(n>=3 && JS_IsArrayBuffer(args[2])){
         size_t size=0;
         output=JS_GetArrayBuffer(ctx,&size,args[2]);
         if(JS_HasException(ctx))return JS_EXCEPTION;
         if(size!=sizeof(report.values))output=nullptr;
+    }
+    uint8_t* prefix=nullptr;
+    if(n==4 && output && JS_IsArrayBuffer(args[3])){
+        size_t size=0;
+        prefix=JS_GetArrayBuffer(ctx,&size,args[3]);
+        if(JS_HasException(ctx))return JS_EXCEPTION;
+        if(size!=sizeof(report.prefix))prefix=nullptr;
     }
     try {
         if(!a->planner)a->planner=std::make_unique<Engine>();
@@ -84,10 +93,18 @@ static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args
         const int pick=a->planner->recommend(slots.data(),slots.size(),state.data(),state.size(),
                                              output?&report:nullptr);
         if(output)std::memcpy(output,report.values.data(),sizeof(report.values));
+        if(prefix)std::memcpy(prefix,report.prefix.data(),sizeof(report.prefix));
         return JS_NewInt32(ctx,pick);
     } catch(const std::bad_alloc&){
         return JS_NewInt32(ctx,-1);
     }
+}
+static JSValue surfaceScores(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
+    if(n!=1 || !JS_IsArrayBuffer(args[0]))return JS_NewInt32(ctx,0);
+    size_t bytes=0;
+    auto* data=JS_GetArrayBuffer(ctx,&bytes,args[0]);
+    if(!data && JS_HasException(ctx))return JS_EXCEPTION;
+    return JS_NewInt32(ctx,tiles::mapped::Surface::run(data,bytes));
 }
 static JSValue visibleBeam(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
     using tiles::mapped::VisibleBeam;
@@ -144,8 +161,9 @@ char* advise(Advisor* a,const char* input){
     JSValue global=JS_GetGlobalObject(ctx);
     if(!a->ready){
         JS_SetPropertyStr(ctx,global,"host",JS_NewCFunction(ctx,hostCall,"host",2));
-        JS_SetPropertyStr(ctx,global,"templatePick",JS_NewCFunction(ctx,templatePick,"templatePick",3));
+        JS_SetPropertyStr(ctx,global,"templatePick",JS_NewCFunction(ctx,templatePick,"templatePick",4));
         JS_SetPropertyStr(ctx,global,"visibleBeam",JS_NewCFunction(ctx,visibleBeam,"visibleBeam",1));
+        JS_SetPropertyStr(ctx,global,"surfaceScores",JS_NewCFunction(ctx,surfaceScores,"surfaceScores",1));
         constexpr char source[]="import './entry.mjs';";
         JSValue boot=JS_Eval(ctx,source,sizeof(source)-1,"boot.mjs",JS_EVAL_TYPE_MODULE);
         if(JS_IsException(boot)){JS_FreeValue(ctx,global);return failure(ctx);}

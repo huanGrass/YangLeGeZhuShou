@@ -14,11 +14,13 @@ class AssistantHome extends StatelessWidget {
     this.showWaitingHelp = false,
     this.lastWarning,
     required this.stats,
+    this.tenOpeningSaved,
     this.cloudStatus,
     this.onCloud,
     required this.inventory,
     required this.onToggle,
     this.onResume,
+    this.onReauthorize,
     required this.limit,
     required this.onLimit,
     this.multiStep = false,
@@ -35,22 +37,28 @@ class AssistantHome extends StatelessWidget {
     this.desktop = false,
     this.onChooseWindow,
     this.windowTitle,
+    this.windowAccess,
     this.issue,
     this.saving = false,
     this.onSave,
     this.onDiagnostic,
+    this.onInspect,
   });
   final bool running, starting, hasUpdate, desktop, saving;
   final VoidCallback? onChooseWindow;
   final String? windowTitle;
+  final String? windowAccess;
   final String notice;
   final bool showWaitingHelp;
   final String? lastWarning;
   final Map<String, dynamic> stats;
+  final Future<bool>? tenOpeningSaved;
   final String? cloudStatus;
   final VoidCallback? onCloud;
   final Map<String, bool> inventory;
   final VoidCallback? onToggle, onSave, onResume, onDiagnostic;
+  final VoidCallback? onReauthorize;
+  final VoidCallback? onInspect;
   final int limit;
   final bool canFinish;
   final ValueChanged<String>? onItem;
@@ -72,7 +80,9 @@ class AssistantHome extends StatelessWidget {
       _heading(context),
       SizedBox(height: compact ? 4 : 12),
       _launcher(context, compact),
-      if (!desktop && lastWarning != null && issue == null)
+      if ((!desktop || onInspect != null) &&
+          lastWarning != null &&
+          issue == null)
         Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Row(children: [
@@ -83,6 +93,7 @@ class AssistantHome extends StatelessWidget {
                   child: Text('最近一次异常 · $lastWarning',
                       style: const TextStyle(
                           fontSize: 13, color: Color(0xff815127)))),
+              if (onInspect != null) _inspect(),
             ])),
       if (issue != null) ...[const SizedBox(height: 12), _error(issue!)],
       SizedBox(height: compact ? 8 : 14),
@@ -185,6 +196,17 @@ class AssistantHome extends StatelessWidget {
             )),
       ]);
 
+  Widget _inspect() => TextButton(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(72, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: onInspect,
+        child: const Text('查看记录', style: TextStyle(fontSize: 13)),
+      );
+
   Widget _error(FrameIssue issue) => Container(
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
       decoration: BoxDecoration(
@@ -204,11 +226,17 @@ class AssistantHome extends StatelessWidget {
                       color: Color(0xff813c0c)))),
           Text(issue.code,
               style: const TextStyle(fontSize: 12, color: Color(0xff813c0c))),
+          if (onInspect != null) _inspect(),
         ]),
         const SizedBox(height: 5),
         Text(issue.detail,
             style: const TextStyle(
                 fontSize: 13, height: 1.45, color: Color(0xff77471e))),
+        if (onReauthorize != null)
+          OutlinedButton(
+            onPressed: onReauthorize,
+            child: const Text('重新授权'),
+          ),
         if (onDiagnostic != null || issue.frame != null) ...[
           if (onDiagnostic != null) ...[
             const SizedBox(height: 5),
@@ -368,7 +396,10 @@ class AssistantHome extends StatelessWidget {
           SizedBox(height: compact ? 5 : 9),
           Center(
               child: Tooltip(
-                  message: windowTitle ?? '',
+                  message: [
+                    if (windowTitle != null) windowTitle!,
+                    if (windowAccess != null) windowAccess!
+                  ].join('\n'),
                   child: Text(
                       windowTitle == null
                           ? '分析牌局，推荐当前最优走法。'
@@ -385,6 +416,52 @@ class AssistantHome extends StatelessWidget {
   }
 
   Widget _stats(bool compact) {
+    if (stats['tenScore'] != null) {
+      final opening = stats['tenOpening'];
+      return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: line),
+              borderRadius: BorderRadius.circular(18)),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _fit(Text('合了个十 · 预计 ${stats['tenScore']} 分',
+                style: const TextStyle(
+                    fontSize: 19, fontWeight: FontWeight.w800, color: green))),
+            const Divider(height: 20, color: line),
+            _row(
+                '开局路线',
+                _fit(Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text(opening == null ? '中途接入' : '可消 $opening 分',
+                      style: _value),
+                  if (opening != null && tenOpeningSaved != null)
+                    FutureBuilder<bool>(
+                        key: ObjectKey(tenOpeningSaved),
+                        future: tenOpeningSaved,
+                        builder: (context, result) => Text(
+                            switch (result.data) {
+                              true => '  ·  牌面已保存',
+                              false => '  ·  牌面保存失败',
+                              null => '  ·  正在保存牌面',
+                            },
+                            style: _meta.copyWith(
+                                color: result.data == false
+                                    ? const Color(0xffa74120)
+                                    : green))),
+                ]))),
+            const SizedBox(height: 8),
+            _row(
+                '当前进度',
+                _fit(Text(
+                    '已消 ${stats['tenEaten']} 分 · 还可消 ${stats['tenLeft']} 分',
+                    style: _value))),
+            const SizedBox(height: 8),
+            _row('剩余步数', _fit(Text('${stats['tenSteps']} 步', style: _value))),
+            const Divider(height: 20, color: line),
+            const Text('按金框拖选，蓝框预告下一组。预计分数按完整路线计算，未计入倒计时。', style: _meta),
+          ]));
+    }
     final intro = stats['intro'] == true;
     final remaining = items.keys.where((k) => inventory[k] ?? true).length;
     final hasData = !intro && stats.isNotEmpty;

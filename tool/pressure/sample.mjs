@@ -32,7 +32,7 @@ function geometry(points){
     for(const group of ancestors)for(const j of group)work[j]++;
     const rank=work.map(n=>2*Math.sqrt(n));
     const sites=points.map(([x,y])=>128+x+512*(128+y));
-    return {sites,parents,corners,rank};
+    return {sites,parents,corners,rank,ancestors};
 }
 
 function sample({sites,parents,corners,rank},out){
@@ -74,7 +74,14 @@ function sample({sites,parents,corners,rank},out){
     }
 }
 
-const layouts=JSON.parse(readFileSync(new URL('./layouts.json',import.meta.url)));
-const out=[];
-for(const points of layouts)sample(geometry(points),out);
-writeFileSync(process.argv[2],Buffer.from(new Float32Array(out).buffer));
+const [output,...inputs]=process.argv.slice(2);
+if(inputs.length){
+    const {sampleOrdinary}=await import('./sample_ordinary.mjs');
+    seed=4098370728;
+    sampleOrdinary(output,inputs,geometry,random);
+}else{
+    const layouts=JSON.parse(readFileSync(new URL('./layouts.json',import.meta.url)));
+    const out=[];
+    for(const points of layouts)sample(geometry(points),out);
+    writeFileSync(output,Buffer.from(new Float32Array(out).buffer));
+}

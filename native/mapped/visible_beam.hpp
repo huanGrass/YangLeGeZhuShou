@@ -1,5 +1,6 @@
 #pragma once
 #include "beam.hpp"
+#include <array>
 #include <limits>
 
 namespace tiles::mapped {
@@ -14,11 +15,16 @@ struct VisibleBeam {
         Bits need, unlock;
         double gain;
         int face;
-        bool leaf, undo;
+        bool leaf, undo, stored, ticking;
+        u32 timer;
     };
     struct Route {
         Bits got;
         u32 one, two, singles, pairs;
+        // Timers are indexed independently of the 96 card positions.
+        // A draw with the same picked set can have different deadlines.
+        std::array<u32, 4> timers;
+        int collected;
         int load, first, size;
         bool parked;
         double reward, score;
@@ -41,11 +47,16 @@ struct VisibleBeam {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-        double in[header + stride * limit];
+        constexpr int extra = 4;
+        double in[header + stride * limit + extra];
         if (!data || bytes > sizeof(in) || bytes % sizeof(double)) return unsupported;
         const int words = int(bytes / sizeof(double));
-        if (words <= header || (words - header) % stride) return unsupported;
-        const int n = (words - header) / stride;
+        // Four trailing words make a timed request incompatible with
+        // older hosts, which will return unsupported and run the JS beam.
+        const bool timed = (words - header) % stride == extra;
+        const int end = timed ? words - extra : words;
+        if (end <= header || (end - header) % stride) return unsupported;
+        const int n = (end - header) / stride;
         std::memcpy(in, data, bytes);
         for (int i = 0; i < words; ++i)
             if (!std::isfinite(in[i])) return unsupported;
@@ -60,11 +71,18 @@ struct VisibleBeam {
         root.one = u32(in[4]);
         root.two = u32(in[5]);
         root.load = int(in[6]);
+        if (timed && (!integer(in[end], 9) || !integer(in[end + 1], 1))) return unsupported;
+        root.collected = timed ? int(in[end]) : 0;
+        const bool finalTimer = timed && root.collected == 9;
+        const bool revive = timed && in[end + 1] != 0;
+        const double takeGold = timed ? in[end + 2] : 0;
+        const double missGold = timed ? in[end + 3] : 0;
+        int timerCount = 0;
         std::fill_n(cards, n, Card{});
         for (int i = 0; i < n; ++i) {
             const double* row = in + header + stride * i;
             if (!row[0]) continue; // no public path
-            if (!integer(row[0], K - 1) || !integer(row[1], 7) ||
+            if (!integer(row[0], K - 1) || !integer(row[1], timed ? 79 : 15) ||
                 !integer(row[3], UINT32_MAX) || !integer(row[4], UINT32_MAX) ||
                 !integer(row[5], UINT32_MAX)) return unsupported;
             auto& t = cards[i];
@@ -72,6 +90,14 @@ struct VisibleBeam {
             const int flags = int(row[1]);
             t.leaf = flags & 2;
             t.undo = flags & 4;
+            t.stored = flags & 8;
+            const int ticks = flags >> 4;
+            if (ticks) {
+                if (timerCount >= 32 || t.face != 17) return unsupported;
+                t.timer = 1u << timerCount++;
+                t.ticking = flags & 1;
+                if (t.ticking) root.timers[ticks - 1] |= t.timer;
+            }
             t.gain = row[2];
             t.need = {u64(row[3]) | (u64(row[4]) << 32), u64(row[5])};
             if (flags & 1) {
@@ -100,19 +126,24 @@ struct VisibleBeam {
             int count = 0;
             for (int j = 0; j < size; ++j) {
                 const auto& s = *beam[j];
-                u32 leaves = 0;
+                u32 leaves = 0, stored = 0;
                 for (int k = 0; k < s.size; ++k) {
                     const int i = s.list[k];
                     const auto& t = cards[i];
                     if (!step && t.undo) continue;
                     const u32 bit = 1u << t.face;
                     if (t.leaf) {
-                        if (leaves & bit) continue;
-                        leaves |= bit;
+                        // A reserve copy can carry a different score from the same board face.
+                        u32& seen = t.stored ? stored : leaves;
+                        if (seen & bit) continue;
+                        seen |= bit;
                         if (!(bit & s.two) && (!(bit & s.one & s.pairs) || s.load >= cap - 1)) continue;
                     }
                     const int load = s.load + ((s.two & bit) ? -2 : 1);
-                    if (load >= cap) continue;
+                    const bool collect = timed && (t.timer & (s.timers[0] | s.timers[1] |
+                                                              s.timers[2] | s.timers[3]));
+                    const bool payout = collect && s.collected == 9;
+                    if (load >= cap && !(payout && (revive || (finalTimer && t.ticking)))) continue;
                     Route v;
                     v.load = load;
                     v.got = s.got;
@@ -124,22 +155,33 @@ struct VisibleBeam {
                     std::memcpy(v.stock, s.stock, K);
                     if (--v.stock[t.face] < 2) v.pairs &= ~bit;
                     if (!v.stock[t.face]) v.singles &= ~bit;
+                    if (timed) {
+                        v.timers = {s.timers[1] & ~t.timer, s.timers[2] & ~t.timer,
+                                    s.timers[3] & ~t.timer, 0};
+                        v.collected = s.collected + int(collect);
+                    }
                     v.size = s.size - 1;
                     t.unlock.each([&](int x) {
                         if (v.got.lacks(cards[x].need)) return;
+                        if (timed) v.timers[3] |= cards[x].timer;
                         const int f = cards[x].face;
                         v.list[v.size++] = u8(x);
                         v.singles |= 1u << f;
                         if (++v.stock[f] >= 2) v.pairs |= 1u << f;
                     });
                     const int opened = v.size - (s.size - 1), debt = v.debt(cap);
-                    const bool park = transfer && !s.parked && load >= 7;
+                    const bool park = transfer && !s.parked && load >= 7 && !payout;
                     v.parked = s.parked || park;
-                    v.reward = s.reward + (t.gain + cover * opened - (park ? transfer : 0)) * discount;
+                    double gain = t.gain + cover * opened;
+                    // Timers can occupy 32 bits. cnt() is for the 18-bit face mask only.
+                    if (timed) gain += int(collect) * takeGold - pop(s.timers[0] & ~t.timer) * missGold;
+                    v.reward = s.reward + (gain - (park ? transfer : 0)) * discount;
                     double value = v.reward - penalty * debt * debt - cost * load;
                     if (isolation) value -= isolation * cnt(v.one & ~v.singles);
                     if (variety) value += variety * (cnt(v.singles) - initial);
                     if (supply) value += supply * (cnt(v.pairs) - openings);
+                    // The random reward ends the route before another pick.
+                    if (payout) value = v.reward + discount * (22 + 3 * cnt(v.one | v.two));
                     v.first = step ? s.first : i;
                     std::memcpy(v.prefix, s.prefix, preview);
                     if (step < preview) v.prefix[step] = u8(i + 1);
@@ -150,9 +192,10 @@ struct VisibleBeam {
                         chosen = v.first;
                         for (int p = 0; p < preview; ++p) result[3+n+p] = v.prefix[p];
                     }
-                    if (step + 1 == steps || (count == width && out[count - 1]->score >= value)) continue;
+                    if (payout || step + 1 == steps || (count == width && out[count - 1]->score >= value)) continue;
                     int pos = 0;
-                    while (pos < count && (!(out[pos]->got == v.got) || out[pos]->parked != v.parked)) ++pos;
+                    while (pos < count && (!(out[pos]->got == v.got) || out[pos]->parked != v.parked ||
+                        (timed && (out[pos]->collected != v.collected || out[pos]->timers != v.timers)))) ++pos;
                     if (pos < count && out[pos]->score >= value) continue;
                     if (pos == width) --pos;
                     else if (pos == count) ++count;

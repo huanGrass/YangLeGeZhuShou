@@ -14,14 +14,14 @@ void check(bool condition, const char* why) {
     if (!condition) throw std::runtime_error(why);
 }
 
-// Two deep piles, alternating three and two tiles per row. Add every
+// Two interlocked piles or a wider pile and two smaller ones. Add every
 // overlapping earlier occurrence, including transitive blockers.
-std::vector<int32_t> geometry(bool rotate = false) {
-    std::vector<int32_t> map{210};
+std::vector<int32_t> geometry(bool rotate = false, bool branches = false) {
+    std::vector<int32_t> map{branches ? 276 : 210};
     std::vector<std::pair<int, int>> slots;
-    for (int layer = 0; layer < 42; ++layer) {
-        for (int y : {0, 40}) {
-            for (int x = 4 * (layer % 2); x <= 16; x += 8) {
+    for (int layer = 0; layer < (branches ? 24 : 42); ++layer) {
+        for (int y = 0; y <= (branches ? 80 : 40); y += 40) {
+            for (int x = 4 * (layer % 2); x <= (branches && y == 0 ? 48 : 16); x += 8) {
                 map.insert(map.end(), {rotate ? y : x, rotate ? x : y, 0, 0});
                 auto count = map.size() - 1;
                 for (int i = 0; i < int(slots.size()); ++i) {
@@ -61,6 +61,128 @@ State view(const Layout& g, int active, int held, int shift) {
             q |= face((i - removed) / 2);
     });
     return m;
+}
+
+void checkBranches() {
+    const auto map = geometry(false, true), rotated = geometry(true, true);
+    auto engine = std::make_unique<Engine>();
+    check(engine->prepare(map.data(), map.size()), "branch template");
+    const auto& g = engine->layout;
+    const auto large = 1 << 16, small = 1 << 17;
+    auto make = [&](int left, int held, int shift) {
+        auto m = view(g, left, held, shift);
+        m[59] = 3;
+        for (int i = 0; i < g.n; ++i) {
+            auto& t = g.slot[i];
+            if (t.height >= 4 && t.height <= 20) m[Engine::header + i] |= t.y ? small : large;
+        }
+        return m;
+    };
+    auto recommend = [&](const State& m, ReviewScores* report = nullptr) {
+        return engine->recommend(map.data(), map.size(), m.data(), m.size(), report);
+    };
+    auto first = make(276, 0, 0);
+    PileOpening::Branches groups;
+    check(groups.read(g, first.data() + Engine::header), "branch markers");
+    check(groups.difference(g.slot[0], 0) == 1 && groups.difference(g.slot[7], 7) == -1,
+          "opposite covers");
+    Slot bridge{};
+    groups.main.each([&](int i) {
+        if (bridge.below.count() < 2) bridge.below.set(i);
+    });
+    groups.sides.each([&](int i) {
+        if (bridge.below.count() == 2) bridge.below.set(i);
+    });
+    check(groups.difference(bridge, 0) == 1.f / 3, "shared cover");
+    check(groups.difference(g.slot[g.n - 1], g.n - 1) == 0, "unrelated leaf");
+    auto malformed = first;
+    malformed[Engine::header] |= large | small;
+    check(!groups.read(g, malformed.data() + Engine::header), "conflicting group markers");
+    check(!groups.read(g, first.data() + Engine::header, true), "unequal paired covers");
+    std::array<int32_t, S> equal{};
+    std::fill_n(equal.begin(), 40, large);
+    std::fill_n(equal.begin() + 40, 40, small);
+    check(!groups.read(g, equal.data()), "equal groups cannot use the dominant-pile rule");
+    check(groups.read(g, equal.data(), true), "two equal pairs");
+    equal[0] |= small;
+    check(!groups.read(g, equal.data(), true), "paired cover conflict");
+    equal[0] = equal[40] = 0;
+    check(!groups.read(g, equal.data(), true), "paired cover needs two substantial cores");
+    Public early{};
+    early.mode = Ordinary;
+    early.active = 294;
+    early.items.revive = true;
+    check(PileOpening::applies(early, false, true) && !PileOpening::applies(early, true),
+          "large layout opening");
+    early.items.revive = false;
+    early.items.move = true;
+    early.active = 276;
+    early.tray.n = 5;
+    check(PileOpening::applies(early, false, true) && !PileOpening::applies(early, true),
+          "only branches can rely on move without revive");
+    early.tray.n = 6;
+    check(!PileOpening::applies(early, false, true), "move cannot rescue a full tray");
+    early.tray.n = 5;
+    early.items.move = false;
+    check(!PileOpening::applies(early, false, true), "no transfer left");
+    early.items.move = true;
+    early.mode = Lightning;
+    check(!PileOpening::applies(early, false, true), "branches on special board");
+    early.items.revive = true;
+    check(!PileOpening::applies(early, false, true), "revive on special board");
+    bool changed = false, grouped = false;
+    for (int left : {276, 243, 195, 168}) {
+        for (int held : {0, 2, 5, 6}) {
+            auto state = make(left, held, 0);
+            const auto before = state;
+            ReviewScores scores;
+            const int a = recommend(state, &scores);
+            check(a >= 0 && a < g.n && (state[Engine::header + a] & 1024), "branch recommendation");
+            check(std::isfinite(scores.values[a]), "branch score");
+            check(scores.prefix[0] == -1 || scores.prefix[0] == a, "prefix starts on another pick");
+            Mask used{};
+            bool ended = false;
+            for (int i : scores.prefix) {
+                if (i == -1) {
+                    ended = true;
+                    continue;
+                }
+                check(!ended && i >= 0 && i < g.n && (state[Engine::header + i] & 1024) &&
+                          !g.slot[i].blind && !used.test(i),
+                      "unavailable tile in prefix");
+                used.set(i);
+            }
+            grouped |= used.count() >= 2;
+            check(state == before && a == recommend(make(left, held, 7)), "branch symbol permutation");
+            check(a == engine->recommend(rotated.data(), rotated.size(), state.data(), state.size()),
+                  "rotated branches");
+            check(a == recommend(state), "restored branch template");
+            state[59] = 0;
+            const int ordinary = recommend(state, &scores);
+            for (int i : scores.prefix) check(i == -1, "stale opening prefix");
+            changed |= ordinary != a;
+            state = view(g, left, held, 0);
+            state[59] = 3;
+            check(recommend(state) == ordinary, "missing branch markers");
+            state = before;
+            state[8] = a;
+            check(recommend(state) != a, "branch undo");
+        }
+    }
+    check(changed, "branch plan not exercised");
+    check(grouped, "no visible opening route");
+    for (int left : {276, 165, 93}) {
+        auto state = make(left, 2, 0);
+        if (left > 165) {
+            const int withRevive = recommend(state);
+            state[4] &= ~1;
+            check(recommend(state) == withRevive, "move keeps branch opening available");
+            state[4] &= ~2;
+        }
+        int a = recommend(state);
+        state[59] = 0;
+        check(a == recommend(state), "outside branch opening");
+    }
 }
 
 void exposures() {
@@ -455,6 +577,7 @@ void pressureCheck() {
 
 int main() {
     exposures();
+    checkBranches();
     checkVisibleRoutes();
     cacheIdentity();
     encoderFallback();

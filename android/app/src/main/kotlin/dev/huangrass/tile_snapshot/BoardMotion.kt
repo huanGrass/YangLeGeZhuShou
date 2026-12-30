@@ -37,6 +37,17 @@ internal class PickMotion(private val width: Int, height: Int, private val lengt
         sites.add(number to points.toIntArray())
     }
 
+    // Without a tray reading a flying tile can cover the following badge.
+    // A second sample of the same overlap cannot establish a second tap.
+    private var overlap = false
+    fun advance(shown: Int, count: Int): Int {
+        if (count !in maxOf(1, shown) until length) return 0
+        if (count == shown) overlap = false
+        if (overlap) return shown
+        overlap = count > shown + 1
+        return minOf(shown + 1, count)
+    }
+
     fun prefix(old: IntArray, next: IntArray): Int {
         if (old.size != next.size) return 0
         var mask = 0
@@ -64,7 +75,8 @@ internal class PickMotion(private val width: Int, height: Int, private val lengt
 // tray. A theme change can affect only the thin rim, and a small obstruction
 // in an empty slot may fall between grid points. Probe only those locations
 // on a known tray. Never infer a card or modify an input buffer here.
-internal class TrayProbe(left: Int, top: Int, width: Int, pixels: ByteBuffer, stride: Int) {
+internal class TrayProbe(left: Int, top: Int, width: Int, pixels: ByteBuffer, stride: Int,
+                         screen: CaptureGeometry) {
     private val xs = IntArray(84)
     private val ys = IntArray(84)
     private val reference = IntArray(84)
@@ -80,6 +92,9 @@ internal class TrayProbe(left: Int, top: Int, width: Int, pixels: ByteBuffer, st
                 xs[i] = left + (2 * (j / 9) + 1) * width / 14 + (j % 3 - 1) * side / 16
                 ys[i] = top + side / 2 + (j / 3 % 3 - 1) * side / 16
             }
+            // Store screen coordinates for both subsequent reads and control hit tests.
+            xs[i] = screen.sourceX(xs[i])
+            ys[i] = screen.sourceY(ys[i])
             reference[i] = pixels.getInt(ys[i] * stride + xs[i] * 4)
         }
     }

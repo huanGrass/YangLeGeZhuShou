@@ -169,6 +169,7 @@ class Play {
   // Assign one-to-one identities in discovery order. A lightning glyph is
   // identified by the rule detector and never occupies an ordinary ID.
   (List<int>, Uint8List) mapFaces(Board b) {
+    b.patternConflict = null;
     final special = <int>{
       for (int i = 0; i < b.boltSlots.length; i++)
         if (b.boltSlots[i] == 1) b.hand[i]
@@ -213,7 +214,37 @@ class Play {
     final match = old > 0 && ordinary.isNotEmpty
         ? matchPatterns(bank, data)
         : [0, for (int i = 0; i < ordinary.length; i++) old + i + 1];
-    if (match == null) throw 'patterns';
+    Never reject(String cause, Iterable<int> faces) {
+      if (b.valid && !b.offBoard) {
+        b.patternConflict = (
+          cause: cause,
+          gallery: Uint8List.fromList(bank),
+          faces: faces.take(patternCapacity).toList(),
+        );
+      }
+      throw 'patterns';
+    }
+
+    if (match == null) {
+      // Only repeat the lookup for failed frames. A joint match can fail
+      // even when each icon matches by itself, if two use the same ID.
+      final seen = <int, int>{};
+      final uncertain = <int>{};
+      final collisions = <int>{};
+      for (final (i, face) in ordinary.indexed) {
+        final patch = Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes);
+        final id = matchPatterns(bank, patch)?.last;
+        if (id == null) {
+          uncertain.add(face);
+        } else if (id <= old) {
+          final other = seen[id];
+          if (other != null) collisions.addAll([other, face]);
+          seen[id] = face;
+        }
+      }
+      if (collisions.isNotEmpty) reject('collision', collisions);
+      reject('ambiguous', uncertain);
+    }
     final added = BytesBuilder();
     Uint8List? repaired;
     // A complete ordinary tile has stronger evidence than a cached silhouette.
@@ -238,7 +269,12 @@ class Play {
           ids[ordinary[i]] = slot;
           continue;
         }
-        if (++count > patternCapacity) throw 'patterns';
+        if (++count > patternCapacity) {
+          reject('capacity', [
+            for (int j = 0; j < ordinary.length; j++)
+              if (match[j + 1] > old) ordinary[j]
+          ]);
+        }
         ids[ordinary[i]] = count;
         added.add(sample);
       }
@@ -532,10 +568,11 @@ class _Game {
       // A newly occupied reserve can also be a move-out. Only offer a
       // missed multi-pick revival with independent, visible button evidence.
       if (old != null &&
-          oldHand.length <= 5 &&
+          oldHand.length <= 7 &&
           oldReserve.isEmpty &&
           reserve.length == 3 &&
-          hand.length == 4 &&
+          (hand.length == 4 && oldHand.length <= 5 ||
+              oldHand.length >= 6 && (hand.length == 5 || hand.length == 2)) &&
           buttons.first == 1 &&
           moveButton == 1 &&
           correction == null &&
@@ -604,6 +641,10 @@ class _Game {
       }
       final restored = output['restoredItems'];
       if (restored is Map) available.addAll(Map<String, bool>.from(restored));
+      if (output['correctedTransfer'] == true) {
+        available['revive'] = true;
+        available['move_out'] = false;
+      }
       final used = output['usedItem'];
       if (used is String && items.containsKey(used)) available[used] = false;
       _reviveOverride = output['newOpening'] != true &&

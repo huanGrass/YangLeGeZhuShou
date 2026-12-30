@@ -278,6 +278,28 @@ void main() {
       };
     }
 
+    test(
+        'a mapped game survives an ad that hides revival and a subsequent pick',
+        () {
+      matchDaily();
+      final play = Play(runtime);
+      for (int n = 0; n <= 6; n++) {
+        expect(play.analyze(step(n), {})['verifiedSteps'], n);
+      }
+      final after = frame([...surface.skip(8), side(0)], [4, 5, 6, 7, 8],
+          reserve: [1, 2, 3]);
+      final r = play.analyze(after, {'returned': true});
+      expect(r['cloudMap']?['kind'], 'daily');
+      expect(r['verifiedSteps'], 8);
+      expect(r['usedItem'], 'revive');
+      expect(r['inventory']['move_out'], true);
+      runtime.close();
+      final resumed = Play(runtime).analyze(after, {});
+      expect(resumed['verifiedSteps'], 8);
+      expect(resumed['cloudMap']?['kind'], 'daily');
+      expect(resumed['inventory'], r['inventory']);
+    });
+
     test('after unresolved picks a real redeal starts with a fresh matched map',
         () {
       matchDaily();

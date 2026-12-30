@@ -18,7 +18,27 @@ fun main() {
         check(ProjectionCheck.blank(samples, width, height, ::control))
         samples.fill(0x83f1c1, 5500, 6500)
         check(!ProjectionCheck.blank(samples, width, height, ::control))
+        check(!ProjectionCheck.coveredCentre(samples, width, height, ::control))
+        samples.fill(background, 6300, 6500)
+        check(ProjectionCheck.coveredCentre(samples, width, height, ::control))
     }
     samples.fill(0x257823)
     check(!ProjectionCheck.blank(samples, width, height, ::control))
+    // Outside the mask both the status bar and the launcher are colourful.
+    // A central lock icon and the edge control must not defeat this check.
+    for (i in samples.indices) {
+        val x = i % 100 * 9
+        val y = 100 + i / 100 * 9
+        samples[i] = when {
+            control(x, y) -> 0x45560c
+            x in 400..500 && y in 950..1050 -> 0xffffff
+            x in 150..750 && y in 500..1500 -> 0x939393
+            else -> i * 167
+        }
+    }
+    check(!ProjectionCheck.blank(samples, width, height, ::control))
+    check(ProjectionCheck.coveredCentre(samples, width, height, ::control))
+    check(!ProjectionCheck.coveredCentre(samples, width, height) { _, _ -> true })
+    for (i in samples.indices) samples[i] = i * 167
+    check(!ProjectionCheck.coveredCentre(samples, width, height, ::control))
 }

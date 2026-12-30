@@ -61,8 +61,24 @@ export class SnapshotCheckpoint {
         this.file=join(folder,'round-v1.json');
         this.Session=Session;
     }
-    get lastVerified() { return this.log.events.at(-1); }
-    restore(input) {
+    // Freeze each accepted frame once. The saved file is still a complete
+    // v1 JSON object, and restore replays every event before caching it.
+    begin(game,{version,prior,events,...state}){
+        const encoded=events.map(event=>JSON.stringify(event));
+        this.game=game;
+        this.header={version,prior};
+        this.encodedEvents=encoded;
+        this.state=state;
+    }
+    get lastVerified() { return JSON.parse(this.encodedEvents.at(-1)); }
+
+    serialize(){
+        // Only join fragments produced by JSON.stringify. Keep the order of
+        // v1 fields, including window-specific metadata after the steps.
+        const first=JSON.stringify(this.header),last=JSON.stringify(this.state);
+        return first.slice(0,-1)+',"events":['+this.encodedEvents.join(',')+'],'+last.slice(1);
+    }
+    restore(input,multiStep=false) {
         if(!existsSync(this.file) || input.victory || 'layout' in input)return null;
         try {
             if(statSync(this.file).size>maxBytes)return null;
@@ -122,12 +138,22 @@ export class SnapshotCheckpoint {
             }else if(last.reviveUncertain && log.items.revive){
                 next.reviveUncertain=true;
             }
-            if(same(events.at(-1).tray,next.tray)){
-                next.undoFace=events.at(-1).undoFace;
-                next.pendingShuffle=events.at(-1).pendingShuffle;
+            const sameTray=same(last.tray,next.tray);
+            if(sameTray){
+                next.undoFace=last.undoFace;
+                next.pendingShuffle=last.pendingShuffle;
+            }
+            if(game.possibleMoveOut && normal && log.items.move_out && input.items.move_out===false &&
+               input.dimmedItems?.includes('move_out') && !next.spent?.length &&
+               (sameTray || next.tray.length===last.tray.length+1)){
+                next.spent=['move_out'];
+                next.items.move_out=false;
             }
             if(last.batch)game.restoreLegacyOffer(last,result);
             game.session.legacyBatch=false;
+            // Only verified observations are persisted. Rebuild a proposal
+            // from the last replayed view, never from untrusted saved picks.
+            if(!last.batch)game.prepareMoves?.(result,multiStep);
             // A payout can be the first image after restarting. Its separate
             // evidence check is read-only; recommend will apply it exactly once.
             if(!game.bonusEvidence?.(next) && !game.checkSequence(next)){
@@ -155,8 +181,7 @@ export class SnapshotCheckpoint {
                 delete next.reviveUncertain;
             }
             delete h.save;
-            this.game=game;
-            this.log=log;
+            this.begin(game,log);
             delete input.reviveUncertain;
             delete input.inferredRevival;
             Object.assign(input,next);
@@ -172,15 +197,14 @@ export class SnapshotCheckpoint {
         const temporary=this.file+'.'+randomUUID()+'.tmp';
         try {
             if(this.game!==game){
-                this.game=game;
-                this.log={version:1,prior:game.history.original??null,events:[]};
+                this.begin(game,{version:1,prior:game.history.original??null,events:[]});
             }
-            const log=this.log;
+            const log=this.state;
             const skipped=game.intermediate??[];
             game.intermediate=null;
-            if(!skipped.length && JSON.stringify(log.events.at(-1))===JSON.stringify(input) && !this.failed)return;
-            log.events.push(...skipped);
-            log.events.push(structuredClone(input));
+            const frame=JSON.stringify(input);
+            if(!skipped.length && this.encodedEvents.at(-1)===frame && !this.failed)return;
+            this.encodedEvents.push(...skipped.map(event=>JSON.stringify(event)),frame);
             log.items={...input.items};
             if(result.usedItem)log.items[result.usedItem]=false;
             log.steps=game.steps;
@@ -189,8 +213,10 @@ export class SnapshotCheckpoint {
                 if(game.history.sharedHash===undefined)game.history.sharedHash=fileHash(log.mapFile);
                 log.mapHash=game.history.sharedHash;
             }else log.mapHash=fileHash(game.history.file);
-            const data=JSON.stringify(log);
-            if(log.events.length>1024 || host('length',data)>maxBytes)throw Error('checkpoint limit');
+            const data=this.serialize();
+            // UTF-8 uses at most three bytes per UTF-16 code unit.
+            if(this.encodedEvents.length>1024 || (3*data.length>maxBytes && host('length',data)>maxBytes))
+                throw Error('checkpoint limit');
             mkdirSync(this.folder,{recursive:true});
             writeFileSync(temporary,data,{flag:'wx'});
             renameSync(temporary,this.file);

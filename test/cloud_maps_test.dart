@@ -68,6 +68,12 @@ void main() {
     final decoded = await decode();
     expect(decoded['daily']['reviewV1'], choice);
     expect(decoded['world'].containsKey('reviewV1'), isFalse);
+    final branches = {...choice, 'plan': 'branches'};
+    data['daily']['reviewV1'] = {
+      ...branches,
+      'weights': [1, 2]
+    };
+    expect((await decode())['daily']['reviewV1'], branches);
     for (final invalid in [
       null,
       'late',
@@ -226,6 +232,199 @@ void main() {
     expect(world, isNot(contains('multiPick')));
   }, skip: !native);
 
+  group('verify the issued route against a new screenshot', () {
+    late Json start;
+    late List layout;
+    late List<int> slots;
+    setUp(() {
+      start = {...opening(), 'multiStep': true};
+      layout = maps['daily']['layout'];
+      slots = [];
+      final cards = start['cards'] as List;
+      for (final (i, c) in cards.indexed) {
+        slots.add(layout.indexWhere((slot) =>
+            (slot[3] as List).isEmpty &&
+            (126 + slot[0] * 90 / 8 - c['x']).abs() < 2 &&
+            (261 + slot[1] * 90 / 8 - c['y']).abs() < 2));
+        c['face'] = i ~/ 3 + 1;
+      }
+      expect(slots, isNot(contains(-1)));
+    });
+
+    Json after(List<int> picks) {
+      final cards = start['cards'] as List;
+      final removed = {for (final i in picks) slots[i]};
+      final hand = <int>[];
+      for (final i in picks) {
+        final face = cards[i]['face'] as int;
+        final at = hand.indexOf(face);
+        if (at >= 0 && at != hand.lastIndexOf(face)) {
+          hand.removeWhere((f) => f == face);
+        } else {
+          hand.insert(at < 0 ? hand.length : at, face);
+        }
+      }
+      // Keep the original IDs private. Derive new tops from the fixture
+      // and supply their actual faces only in the second screenshot.
+      return {
+        ...start,
+        'tray': hand,
+        'cards': [
+          for (final (i, c) in cards.indexed.toList().reversed)
+            if (!picks.contains(i)) c,
+          for (final slot in layout)
+            if ((slot[3] as List).isNotEmpty &&
+                (slot[3] as List).every(removed.contains))
+              {
+                'x': (126 + slot[0] * 90 / 8).round(),
+                'y': (261 + slot[1] * 90 / 8).round(),
+                'face': 11,
+                'parents': <int>[],
+                'blind': slot[2],
+                'marked': false,
+                'reserve': false,
+              },
+        ],
+      };
+    }
+
+    void expectTail(Json result, Json shot, List<int> route, int count) {
+      if (count == route.length) {
+        expect(result['pickOffset'], isNull);
+        expect(result['scoreMode'], isNot('sequence'));
+        return;
+      }
+      final wanted = [
+        for (final i in route.skip(count))
+          (shot['cards'] as List).indexOf(start['cards'][i])
+      ];
+      expect(wanted, isNot(contains(-1)));
+      expect(result['pickOffset'], count);
+      expect(result['multiPick'], wanted);
+      expect(result['index'], wanted.first);
+      expect(result['item'], isNull);
+      expect(result['scoreMode'], 'sequence');
+      expect(result['scores'], everyElement(isNull));
+    }
+
+    for (final count in [1, 2, 3, 4, 5, 6]) {
+      test('prefix of $count with reordered detections and repeated tray', () {
+        final runtime = engine();
+        final route = List<int>.from(runtime.evaluate(start)['multiPick']);
+        final shot = after(route.take(count).toList());
+        final result = runtime.evaluate(shot);
+        expect(result['expectedSteps'], count);
+        expect(result['steps'], count);
+        expectTail(result, shot, route, count);
+        final duplicate = runtime.evaluate(shot);
+        expectTail(duplicate, shot, route, count);
+        expect(duplicate['steps'], count);
+        expect(duplicate['expectedSteps'], isNull);
+        expect(duplicate['recovered'], 0);
+      });
+    }
+
+    test('several pauses preserve the original numbers up to the last pick',
+        () {
+      final runtime = engine();
+      final route = List<int>.from(runtime.evaluate(start)['multiPick']);
+      var previous = 0;
+      for (final n in [2, 3, 5, 6]) {
+        final shot = after(route.take(n).toList());
+        final result = runtime.evaluate(shot);
+        expect(result['expectedSteps'], n - previous);
+        expect(result['steps'], n);
+        expectTail(result, shot, route, n);
+        // Same board, new recognition order. Index-based replay would
+        // point to different cards here.
+        final shuffled = {
+          ...shot,
+          'cards': (shot['cards'] as List).reversed.toList()
+        };
+        final reread = runtime.evaluate(shuffled);
+        expect(reread['steps'], n);
+        expectTail(reread, shuffled, route, n);
+        previous = n;
+      }
+    });
+
+    test('an unverified scan cannot consume a partially finished group', () {
+      final runtime = engine();
+      final route = List<int>.from(runtime.evaluate(start)['multiPick']);
+      final shot = after(route.take(2).toList());
+      expectTail(runtime.evaluate(shot), shot, route, 2);
+      final bad = runtime.evaluate({
+        ...shot,
+        'tray': [15]
+      });
+      expect(bad['outOfSync'], true);
+      expect(bad['index'], isNull);
+      expect(bad['pickOffset'], isNull);
+      expectTail(runtime.evaluate(shot), shot, route, 2);
+      final off = runtime.evaluate({...shot, 'multiStep': false});
+      expect(off['multiPick'], isNull);
+      expect(off['pickOffset'], isNull);
+      expect(off['scoreMode'], isNot('sequence'));
+    });
+
+    test('a different same-face pick after a pause releases the tail', () {
+      final runtime = engine();
+      final route = List<int>.from(runtime.evaluate(start)['multiPick']);
+      final shot = after([route.first]);
+      expectTail(runtime.evaluate(shot), shot, route, 1);
+      final cards = start['cards'] as List;
+      final other = List.generate(cards.length, (i) => i).firstWhere((i) =>
+          i != route.first &&
+          i != route[1] &&
+          cards[i]['face'] == cards[route[1]]['face'] &&
+          cards[i]['blind'] != true);
+      final deviated = after([route.first, other]);
+      expect(deviated['tray'], after(route.take(2).toList())['tray']);
+      final result = runtime.evaluate(deviated);
+      expect(result['steps'], 2);
+      expect(result['outOfSync'], isNot(true));
+      expect(result['expectedSteps'], isNull);
+      expect(result['pickOffset'], isNull);
+      expect(result['scoreMode'], isNot('sequence'));
+    });
+
+    test('a wrong surviving face cannot consume the plan or checkpoint', () {
+      final runtime = engine();
+      final route = List<int>.from(runtime.evaluate(start)['multiPick']);
+      final shot = after(route.take(3).toList());
+      final cards = shot['cards'] as List;
+      const log = 'round-v1.json';
+      final saved = runtime.read(log);
+      final bad = runtime.evaluate({
+        ...shot,
+        'cards': [
+          {...cards.first as Json, 'face': 15},
+          ...cards.skip(1)
+        ]
+      });
+      expect(bad['outOfSync'], true);
+      expect(bad['expectedSteps'], isNull);
+      expect(bad['verifiedSteps'], 0);
+      expect(runtime.read(log), saved);
+      expect(runtime.evaluate(shot)['expectedSteps'], 3);
+      final events = jsonDecode(runtime.read(log))['events'] as List;
+      expect(events, hasLength(2));
+      expect(events.last, isNot(contains('expectedSteps')));
+    });
+
+    test('a different removal with the same face uses normal inference', () {
+      final runtime = engine();
+      final first = runtime.evaluate(start)['index'] as int;
+      final other = first % 3 == 0 ? first + 1 : first - 1;
+      final shot = after([other]);
+      expect(shot['tray'], after([first])['tray']);
+      final changed = runtime.evaluate(shot);
+      expect(changed['expectedSteps'], isNull);
+      expect(changed['steps'], 1);
+      expect(changed['outOfSync'], isNot(true));
+    });
+  }, skip: !native);
+
   test('only matched gold maps with up to two misses start urgent', () async {
     final runtime = PolicyRuntime({
       ...sources,
@@ -299,11 +498,11 @@ globalThis.advise=message=>{
           final planner = Planner(memoryOnly: true)..cloudMaps = maps;
           try {
             final board = cloudOpening(kind, width: width, pitch: pitch);
-              // Repeated captures need distinct samples for the eight faces.
-              final stride = board.patterns.length ~/ 8;
-              for (int i = 0; i < 8; i++) {
-                board.patterns.fillRange(i * stride, (i + 1) * stride, 30 * i);
-              }
+            // Repeated captures need distinct samples for the eight faces.
+            final stride = board.patterns.length ~/ 8;
+            for (int i = 0; i < 8; i++) {
+              board.patterns.fillRange(i * stride, (i + 1) * stride, 30 * i);
+            }
             final result = await planner.send(board);
             board.apply(result);
             expect(result['cloudMap']?['kind'], kind);
@@ -312,16 +511,16 @@ globalThis.advise=message=>{
             expect(result['complete'], true);
             expect(result['colorKnown'], daily ? 0 : 24);
             expect(board.best, isNotNull);
+            expect(board.numbered, isEmpty);
+            board.apply(await planner.send(board, {'multiStep': true}));
+            if (daily) {
+              expect(board.numbered, hasLength(4));
+              expect(board.numbered.first, result['index']);
+            } else {
               expect(board.numbered, isEmpty);
-              board.apply(await planner.send(board, {'multiStep': true}));
-              if (daily) {
-                expect(board.numbered, hasLength(4));
-                expect(board.numbered.first, result['index']);
-              } else {
-                expect(board.numbered, isEmpty);
-              }
-              board.apply(await planner.send(board));
-              expect(board.numbered, isEmpty);
+            }
+            board.apply(await planner.send(board));
+            expect(board.numbered, isEmpty);
           } finally {
             planner.close();
           }

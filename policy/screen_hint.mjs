@@ -144,14 +144,14 @@ export function createRunner(Session) {
     return input=>{
         log.windowed=!!input.windowed;
         delete input.windowed;
-        // A display preference can change on a duplicate observation. Keep
-        // it out of the replay log and never cache the displayed sequence.
+        // A display preference can change on a duplicate observation.
+        // Keep both the setting and the resulting plan out of the replay log.
         const multiStep=input.multiStep===true;
         delete input.multiStep;
         // This proof belongs only to a verified checkpoint event. Live
         // observations must supply the actual intervening frame.
         delete input.repeatTray;
-        const restored=!game && !partial && log.restore(input);
+        const restored=!game && !partial && log.restore(input,multiStep);
         if(restored)game=restored;
         const result=recommend(input,Session);
         log.record(game,input,result);
@@ -163,10 +163,10 @@ export function createRunner(Session) {
             if(input.reviveOverride)result.reviveOverride=true;
             if(input.reviveUncertain)result.reviveUncertain=true;
         }
-        if(multiStep && game && result?.index!=null){
-            const picks=game.multiPick?.(result);
-            if(picks)return {...result,multiPick:picks};
-        }
+        // Keep only the current offer. An unreadable observation cannot
+        // overwrite the expected states of the last verified board.
+        if(result && !result.outOfSync)
+            return (game??partial)?.prepareMoves?.(result,!!game && multiStep) ?? result;
         return result;
     };
 }

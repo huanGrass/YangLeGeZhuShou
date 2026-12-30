@@ -22,6 +22,7 @@ struct Image {
     }
 };
 struct Rect { int x,y,w,h; };
+#include "ten_vision.inc"
 // Only trim a plain black/white side rail that ends in the coloured
 // playfield. Keep source pixel coordinates for rendering and hit testing.
 int rail(const Image& im,int direction){
@@ -665,6 +666,8 @@ bool hasGameEvidence(const uint8_t* pixels,const Board& b){
 bool hasMiniGameLayout(const uint8_t* pixels,int w,int h){
     if(!pixels || w<300 || h<510)return false;
     const Image im{pixels,w,h};
+    Board numbers;
+    if(readTen(im,numbers))return true;
     return boardFeatures(im,tray(im).w>0,true);
 }
 
@@ -897,6 +900,7 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
             normalized[i+k]=uint8_t(std::clamp(((int(normalized[i+k])-16)*255+109)/219,0,255));
         im={normalized.data(),w,h};
     }
+    if(readTen(im,b))return b;
     const Rect tr=tray(im);
     auto original=readBoard(b,im,tr,bank,bytes);
     if(original.error.empty())return original;

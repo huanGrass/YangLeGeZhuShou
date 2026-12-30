@@ -201,7 +201,9 @@ class PositionMarks extends CustomPainter {
       return;
     // Scores refer to the initial position only. Never carry them over to
     // an intermediate board while the player follows the numbered route.
-    if (skip > 0) return paintNumbers(c, size);
+    if (skip > 0 || board.advice['scoreMode'] == 'sequence') {
+      return paintNumbers(c, size);
+    }
     final s = size.width / board.width;
     _action(c, s);
     final ranked = board.numbered.isNotEmpty && limit == 1
@@ -252,8 +254,8 @@ class PositionMarks extends CustomPainter {
               ..strokeWidth = d * .053);
       }
       final center = pos - Offset(0, d * (large ? .205 : .245));
-      final text = _text(
-          '${i + 1}', d * (large ? .328 : .245), first ? _dark : Colors.white);
+      final text = _text('${board.pickOffset + i + 1}',
+          d * (large ? .328 : .245), first ? _dark : Colors.white);
       c.drawCircle(center, d * (large ? .223 : .177), Paint()..color = _dark);
       c.drawCircle(
           center,

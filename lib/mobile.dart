@@ -1,6 +1,38 @@
 import 'hint_focus.dart';
 import 'round.dart';
 import 'session.dart';
+import 'ten.dart';
+
+Map<String, dynamic> mobileTenHints(TenPlan route) {
+  final grid = route.grid;
+  final boxes = route.highlights;
+  final bounds = grid.bounds;
+  return {
+    'marks': [
+      for (int i = 0; i < boxes.length; i++)
+        [
+          boxes[i].center.dx,
+          boxes[i].center.dy,
+          grid.unit,
+          '',
+          i == 0 ? 'ten' : 'tenNext',
+          boxes[i].width,
+          boxes[i].height
+        ]
+    ],
+    'watch': [
+      [
+        bounds.left.floor(),
+        bounds.top.floor(),
+        bounds.right.ceil(),
+        bounds.bottom.ceil()
+      ]
+    ],
+    'tip': route.label,
+    'tenScore': route.total,
+    'y': bounds.top - grid.unit * .94,
+  };
+}
 
 // Watch every playable tile, including unranked ones. A tap can reveal an
 // identical face in the same position, so always include the whole tray.
@@ -71,7 +103,10 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
       // score labels never change the numbers or hide a later pick.
       for (final i in {...steps, ...ranked}) {
         final tile = b.tiles[i];
-        final showScore = steps.isEmpty || (limit != 1 && ranked.contains(i));
+        final showScore = steps.isEmpty ||
+            (info['scoreMode'] != 'sequence' &&
+                limit != 1 &&
+                ranked.contains(i));
         final label = showScore ? b.scoreLabel(i, compact: limit == 1) : '';
         marks.add([
           tile.x,
@@ -87,6 +122,7 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
   return {
     'marks': marks,
     if (b.numbered.isNotEmpty) 'stepCount': b.numbered.length,
+    if (b.pickOffset > 0) 'pickOffset': b.pickOffset,
     'tip': tip,
     'y': b.trayY - b.playWidth * .072,
   };

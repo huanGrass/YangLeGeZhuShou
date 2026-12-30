@@ -117,7 +117,15 @@ Map<String, dynamic> _validate(Map data, int level) {
   // Optional offline selection. Never accept executable code, weights or
   // search limits. The planner verifies the fitted layout again at use.
   final review = data['reviewV1'];
-  const plans = {'regular', 'late', 'pressure', 'rescue', 'twin', 'opening'};
+  const plans = {
+    'regular',
+    'late',
+    'pressure',
+    'rescue',
+    'twin',
+    'opening',
+    'branches',
+  };
   return {
     'mode': mode,
     'layout': layout,

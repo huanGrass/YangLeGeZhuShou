@@ -8,17 +8,18 @@ import {supplyGoldForShape} from './screen_gold.mjs';
 import {protect} from './tray_routes.mjs';
 import {forecastExit,probeAtFour,verifyProbe} from './tray_forecast.mjs';
 import {compareExits} from './supply_escape.mjs';
-import {rememberColumns,review,reviewLastMove} from './template_review.mjs';
+import {preferVisibleMatch,rememberColumns,review,reviewLastMove} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap,visiblePicks} from './snapshot_sequence.mjs';
+import {expectedMoves,matchExpected,remainingMoves} from './expected_moves.mjs';
 import {repeatCandidates,singleBoardSource,followRepeat,comparePicks} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
-const ordinary={...settings[preset.ordinary],wideBeam:true};
+const ordinary={...settings[preset.ordinary],wideBeam:true,nativeBeam:true};
 const mapped={...ordinary,width:36,discount:.96,cost:2,deferLeaves:true};
-const mappedOrdinary={...mapped,transfer:{at:132,cost:48},nativeBeam:true};
+const mappedOrdinary={...mapped,transfer:{at:132,cost:48},trackPrefix:true};
 const firstBoard={...ordinary,width:30,discount:.96,cost:2,guard:31};
 const color={...ordinary,early:{width:28}};
 // A reserve top can get buried again by a second transfer. Prefer spending
@@ -30,10 +31,13 @@ const rebalance={from:156,until:57,blind:1.1,middle:1.16,deep:.95};
 const mappedColor={...mapped,width:28,guard:31,
     late:{...specialLate,keepFree:5,keepShallow:2},rebalance};
 const rotatingColor={...mappedColor,focus:1.55};
-const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,
+const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,nativeBeam:true,
     afterReward:{...ordinary,width:28,discount:.96,cost:2,late:specialLate,rebalance},
     reward:preset.reward,chase:settings.gold_route};
-const firstGold={...gold,width:30,discount:.96,cost:2,guard:31,afterReward:firstBoard};
+// Without a template the number of spare timers is unknown. Give
+// visible countdowns a modest priority before the urgent phase.
+const firstGold={...gold,width:30,discount:.96,cost:2,guard:31,afterReward:firstBoard,
+    timers:{...gold.timers,take:1.5,miss:4}};
 const openingGold={...gold,planGold:{...gold.planGold,limit:0}};
 
 // With at most two misses to spare, give deadlines urgent weight from turn one.
@@ -143,6 +147,7 @@ class PlaySession extends ManualSession {
                 scores.length=v.cards.length;
                 const first=review(this,planned,a,false,reviewed);
                 const choice=reviewLastMove(this,planned,first,reviewed);
+                if(reviewed.prefix)this.prefix=reviewed.prefix;
                 const result=protect(planned,this.base.memory,choice,scores);
                 const colors=this.mappedColor ? this.world.colors : null;
                 if(this.mappedOrdinary || colors)
@@ -164,6 +169,7 @@ class PlaySession extends ManualSession {
                 if(evidence?.doubt && result.checked && result.hidden && v.tray.length===5)
                     result.risk='领奖后原位可能还有一层。取一张后先截图，确认暗牌已露出。';
                 verifyProbe(planned,this.base.memory,result,scores,colors);
+                result.action=preferVisibleMatch(this,planned,result);
                 this.check=result;
                 if (result.checked && result.action===null) {
                     report?.(scores.fill(null),null);
@@ -218,6 +224,7 @@ class PlaySession extends ManualSession {
             if(this.world)this.world.stacks=this.goldMap.stacks.archive;
         }
         applyStructure(this,view,obs);
+        this.refineOpening(view,obs);
         if(this.activeGold){
             if(!this.complete){
                 const memory=this.base.memory,prior=memory.pressure;
@@ -231,7 +238,7 @@ class PlaySession extends ManualSession {
             const priority=colors.rotatingPriority(v,this.totals);
             this.base.options=priority ? {...rotatingColor,rotation:priority} :
                 colors.remaining>1 ? rotatingColor : mappedColor;
-        } else this.base.options=this.estimateDepth ? firstBoard :
+        } else this.base.options=this.useOpeningSearch ? firstBoard :
             this.mode==='color' ? color : this.mappedOrdinary ? mappedOrdinary : ordinary;
         return obs;
     }
@@ -412,8 +419,34 @@ export class PlayHint extends HintSession {
 // button. A second view of a settling board never records another pick.
 class SnapshotHint extends PlayHint {
     static Checkpoint=SnapshotCheckpoint;
-    multiPick(result){
-        return visiblePicks(this,result);
+    prepareMoves(result,multiStep){
+        const tail=multiStep && remainingMoves(this,result);
+        if(tail){
+            const {picks,offset}=tail;
+            // Leave the fresh decision intact for switching back to single
+            // mode. Its scores and tool suggestions do not describe the tail.
+            const keepScores=!offset && result.index===picks[0] && result.scoreMode==='beam' && !result.risk;
+            const next={...result,index:picks[0],item:null,multiPick:picks,
+                ...(offset ? {pickOffset:offset} : {}),
+                ...(!keepScores ? {scoreMode:'sequence',scores:result.scores.map(()=>null),
+                    checked:false,rerouted:false,risk:null} : {})};
+            const plan=expectedMoves(this,next,picks);
+            if(plan){
+                this.expected=plan;
+                return next;
+            }
+        }
+        const picks=multiStep && result.index!=null ? visiblePicks(this,result) : null;
+        this.expected=expectedMoves(this,result,picks);
+        return picks ? {...result,multiPick:picks} : result;
+    }
+
+    expectedItem(input,item){
+        if(item==='shuffle' && !input.spent?.includes(item))return null;
+        // After matching the predicted tray and reserve, use the same
+        // board, button and stack checks as for an unsuggested tool.
+        const change=super.transition(input);
+        return change?.item===item && !change.card ? change : null;
     }
 
     constructor(input,history=null){
@@ -470,7 +503,9 @@ class SnapshotHint extends PlayHint {
     }
 
     transition(input){
-        const change=super.transition(input);
+        this.gapProblem=null;
+        this.awaitingMove=false;
+        const change=matchExpected(this,input) ?? super.transition(input);
         if(change?.frame){
             // A learned, newly unblocked top may still be dim in this image.
             // Keep the pre-pick state intact so another still can verify it.
@@ -483,7 +518,8 @@ class SnapshotHint extends PlayHint {
             }
             return change;
         }
-        const group=checkGap(this,input);
+        const problem={};
+        const group=checkGap(this,input,false,problem);
         if(group){
             this.awaitingMove=false;
             return group;
@@ -492,10 +528,13 @@ class SnapshotHint extends PlayHint {
         if(late || !this.frame)return late;
         // All original checks have failed. Probes never mutate the verified
         // round, and a pending choice alone cannot authorize a pick.
-        const recovered=checkGap(this,input,true) ??
+        const recovered=checkGap(this,input,true,problem) ??
             followRepeat(this,input,this.pendingRepeat) ??
             (this.awaitingMove && singleBoardSource(this,input,repeatCandidates(this,input)));
-        if(!recovered)return null;
+        if(!recovered){
+            this.gapProblem=problem.failure;
+            return null;
+        }
         this.awaitingMove=false;
         if(recovered.repeatTray)input.repeatTray=recovered.repeatTray;
         return recovered;
@@ -547,13 +586,18 @@ class SnapshotHint extends PlayHint {
             this.pendingRepeat=null;
             if(this.history?.pendingReveal!=null)
                 result.risk='一处变色牌仍被遮挡，先按可见牌评分，确认后再保存地图。';
-            this.verified=result;
+            // Only the observation that caused a transition may report it.
+            const {expectedSteps,correctedTransfer,...verified}=result;
+            this.verified=verified;
         }
         return result;
     }
 
     retry(input){
         const old=this.frame?.view;
+        const conflict=input.spent?.includes('revive') && input.spent.includes('move_out');
+        const failure=conflict ? {check:'tool'} : this.gapProblem;
+        this.gapProblem=null;
         const repeats=this.awaitingMove ? repeatCandidates(this,input) : null;
         // A failed retry cannot erase an intervening tray observation.
         // A confirmed frame, scene change or tool action ends the probe.
@@ -567,7 +611,7 @@ class SnapshotHint extends PlayHint {
         return {...this.verified,steps:this.steps,verifiedSteps:this.steps,outOfSync:true,
             index:null,item:null,usedItem:null,scores:input.cards.map(()=>null),scoreMode:null,
             previousCount,missing,awaitingColor,previousTrayCount:old?.tray.length,
-            comparison:old ? comparePicks(this,input,repeats) : null,
+            comparison:old ? {...comparePicks(this,input,repeats),...failure} : null,
             awaitingMove:this.awaitingMove,
             risk:this.awaitingMove ? '等待牌面稳定，自动核对取牌。' :
                 awaitingColor ? '变色牌还在变化，暂时无法确认上一步。' :

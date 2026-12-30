@@ -56,13 +56,15 @@ Board frame(
 }
 
 class _CountingPlanner extends Planner {
+  _CountingPlanner({this.route = order});
+  final List<int> route;
   int calls = 0;
   @override
   Future<Map<String, dynamic>> send(Board? b,
       [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
     calls++;
     if (b!.tiles.length == 9 && options['multiStep'] == true)
-      return {...advice};
+      return {...advice, 'multiPick': route};
     return {'index': 0, 'verifiedSteps': 9 - b.tiles.length};
   }
 }
@@ -70,11 +72,13 @@ class _CountingPlanner extends Planner {
 // Observe every clear, even if the replacement arrives in the same UI frame.
 class _VisibleHints extends GameHints {
   final targets = <int?>[];
+  final shown = <List<int>>[];
   @override
   void clear() => targets.add(null);
   @override
   Future<void> sync(Board board, Board frame, int limit, {int skip = 0}) async {
     targets.add(skip > 0 ? board.tiles[board.numbered[skip]].x : board.best?.x);
+    shown.add(board.numbered.skip(skip).toList());
   }
 }
 
@@ -100,6 +104,7 @@ void main() {
     int now = 1000;
     var error = '';
     List<int> changed = [];
+    bool landed = false;
     bool duplicate = false;
     Future<void> tick(int ms) async {
       now += ms;
@@ -114,6 +119,8 @@ void main() {
             grab: (_, previous) async => (
                   board: frame(
                       at: now,
+                      gone: landed ? [1, 0] : [],
+                      hand: landed ? [1, 1] : [],
                       error: error,
                       theme: error == 'slot' ? 'floor' : '',
                       trayY: error == 'tray' ? 0 : 450),
@@ -146,6 +153,11 @@ void main() {
     }
     expect(hints.targets, [200, 100, 100, 100, 100]);
     changed = [0, 6];
+    await tick(160);
+    // The second change could still be the first tile passing the badge.
+    expect(hints.targets.last, 100);
+    error = '';
+    landed = true;
     await tick(160);
     expect(hints.targets.last, 300);
     expect(planner.calls, 1); // No inferred steps reached the game history.
@@ -228,6 +240,8 @@ void main() {
     await tick(160);
     flying = false;
     for (int i = 0; i < 4; i++) await tick(160);
+    expect(planner.calls, 1);
+    for (int i = 0; i < 8; i++) await tick(160);
     expect(planner.calls, 2);
     expect(hints.targets.length, greaterThanOrEqualTo(6));
     expect(hints.targets, everyElement(100));
@@ -242,6 +256,177 @@ void main() {
     final spent = frame(gone: [1], hand: [1], buttons: [1, 0, 1], at: 260);
     expect(run.follow((board: spent, pixels: null)), isFalse);
     expect(run.refreshDue, isFalse);
+  });
+
+  testWidgets('Windows keeps 3 and 4 throughout a flight over 4', (t) async {
+    const route = [1, 0, 2, 3];
+    final planner = _CountingPlanner(route: route);
+    final hints = _VisibleHints();
+    final original = frame();
+    int now = 1000;
+    List<int> gone = [], hand = [];
+    var error = '';
+    Future<void> tick(int ms) async {
+      now += ms;
+      await t.pump(Duration(milliseconds: ms));
+      await t.pump();
+    }
+
+    await t.pumpWidget(MaterialApp(
+        home: ReviewPage(
+            planner: planner,
+            hints: hints,
+            grab: (_, previous) async => (
+                  board: frame(at: now, gone: gone, hand: hand, error: error),
+                  pixels: pixelsWithChanges(original, gone)
+                ))));
+    await t.tap(find.byType(Switch));
+    await t.pumpAndSettle();
+    await t.tap(find.text('启动提示'));
+    await tick(0);
+    await tick(360);
+    expect(hints.shown.last, route);
+    hints.targets.clear();
+    gone = [1];
+    hand = [1];
+    await tick(160);
+    expect(hints.shown.last, [0, 2, 3]);
+
+    // The second pick is directly above the fourth. The recognizer can
+    // report a missing face on one capture and motion on the next.
+    gone = [1, 0, 3];
+    for (error in ['', 'motion', 'slot', '']) {
+      await tick(160);
+      expect(hints.shown.last, [2, 3]);
+    }
+    hand = [1, 1];
+    gone = [1, 0];
+    await tick(160);
+    expect(hints.shown.last, [2, 3]);
+
+    // All four faces appear missing while 3 flies past the last badge.
+    gone = route;
+    for (error in ['motion', '', 'tray', '']) {
+      await tick(160);
+      expect(hints.shown.last, [3]);
+    }
+    gone = [1, 0, 2];
+    hand = [];
+    await tick(160);
+    expect(hints.shown.last, [3]);
+    expect(hints.targets, isNot(contains(null)));
+    expect(planner.calls, 1);
+    gone = route;
+    hand = [2];
+    await tick(160);
+    expect(hints.targets.last, isNull);
+    await tick(160);
+    expect(planner.calls, 2);
+    await t.tap(find.text('停止提示'));
+    await tick(0);
+  });
+
+  test('a flying tile reaching a lower target on a later scan cannot skip it',
+      () {
+    final b = frame()
+      ..apply({
+        ...advice,
+        'multiPick': [1, 4, 7]
+      });
+    final run = PickRun((board: b, pixels: pixelsWithChanges(b, [])));
+    for (final (time, missing, error) in [
+      (200, [1], 'motion'),
+      (360, [1, 4], 'motion'),
+      (520, [1, 4], ''),
+      (680, [1, 7], ''),
+    ]) {
+      expect(
+          run.follow((
+            board: frame(at: time, gone: missing, error: error),
+            pixels: pixelsWithChanges(b, missing)
+          )),
+          isTrue);
+      expect(run.skipped, 1);
+      expect(run.settled, isFalse);
+    }
+    expect(
+        run.follow((board: frame(at: 840, gone: [1], hand: [1]), pixels: null)),
+        isTrue);
+    expect(run.settled, isTrue);
+    expect(run.skipped, 1);
+    // A real detour leaves a different tray, even at the same covered site.
+    expect(
+        run.follow(
+            (board: frame(at: 1000, gone: [1, 7], hand: [1, 3]), pixels: null)),
+        isFalse);
+  });
+
+  test('an isolated change on a later badge cannot confirm a move', () {
+    final b = frame()..apply(advice);
+    final run = PickRun((board: b, pixels: null));
+    bool seen(int at) =>
+        run.follow((board: frame(at: at, gone: [5]), pixels: null));
+    expect(seen(200), isTrue);
+    expect(seen(360), isTrue);
+    expect(run.skipped, 0);
+    expect(run.settled, isFalse);
+    expect(seen(520), isFalse);
+  });
+
+  test('one flight can straddle both remaining badges after a pause', () {
+    final b = frame()
+      ..apply({
+        ...advice,
+        'multiPick': [1, 3, 4],
+        'pickOffset': 1,
+        'scoreMode': 'sequence'
+      });
+    final run = PickRun((board: b, pixels: pixelsWithChanges(b, [])));
+    final overlap = pixelsWithChanges(b, [1, 3, 4]);
+    for (final next in [
+      frame(at: 200, error: 'motion'),
+      frame(at: 360, gone: [1, 3, 4]),
+      frame(at: 520, error: 'unknown'),
+      frame(at: 680, gone: [1, 3, 4], hand: [1]),
+    ]) {
+      expect(run.follow((board: next, pixels: overlap)), isTrue);
+      expect(b.pickOffset + run.skipped, 2);
+    }
+    expect(
+        run.follow((
+          board: frame(at: 840, gone: [1], hand: [1]),
+          pixels: pixelsWithChanges(b, [1])
+        )),
+        isTrue);
+    expect(run.settled, isTrue);
+    expect(run.skipped, 1);
+  });
+
+  test('a covered final badge survives only until confirmation or timeout', () {
+    final b = frame()
+      ..apply({
+        ...advice,
+        'multiPick': [1, 4]
+      });
+    final pixels = pixelsWithChanges(b, [1, 4]);
+    PickRun start() => PickRun((board: b, pixels: pixelsWithChanges(b, [])));
+    bool cover(PickRun run, int time, {String error = ''}) => run.follow(
+        (board: frame(at: time, gone: [1, 4], error: error), pixels: pixels));
+    final run = start();
+    expect(cover(run, 200, error: 'motion'), isTrue);
+    expect(cover(run, 360), isTrue);
+    expect(run.skipped, 1);
+    expect(cover(run, 999, error: 'slot'), isTrue);
+    expect(cover(run, 1000), isFalse);
+    expect(run.refreshDue, isFalse);
+    final finished = start();
+    expect(cover(finished, 200), isTrue);
+    expect(
+        finished.follow((
+          board: frame(at: 360, gone: [1, 4], hand: [1, 2]),
+          pixels: pixels
+        )),
+        isFalse);
   });
 
   for (final end in ['timeout', 'finish', 'wrong pick', 'switch off']) {
@@ -284,7 +469,7 @@ void main() {
       expect(find.textContaining('第 4 张'), findsOneWidget);
       expect(planner.calls, 1);
       if (end == 'timeout') {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 11; i++) {
           await tick(160);
           expect(planner.calls, 1);
         }
@@ -339,6 +524,10 @@ void main() {
       {
         'multiPick': [1]
       },
+      {'pickOffset': 1},
+      {'pickOffset': -1, 'scoreMode': 'sequence'},
+      {'pickOffset': '2', 'scoreMode': 'sequence'},
+      {'pickOffset': 1, 'scoreMode': 'sequence'},
       {
         'multiPick': [...order, 6]
       },
@@ -378,6 +567,48 @@ void main() {
     }
   });
 
+  testWidgets('a verified pause keeps the same badges through the last tile',
+      (tester) async {
+    final group = order.take(4).toList();
+    final original = frame()..apply({...advice, 'multiPick': group});
+    await tester.runAsync(() async {
+      for (final count in [1, 2, 3]) {
+        final remaining = frame(
+            gone: group.take(count).toList(),
+            hand: count == 3 ? [] : List.filled(count, 1));
+        final picks = [
+          for (final id in group.skip(count))
+            remaining.tiles.indexWhere((t) =>
+                t.x == original.tiles[id].x && t.y == original.tiles[id].y)
+        ];
+        remaining.apply({
+          'profile': 'ordinary',
+          'complete': true,
+          'scoreMode': 'sequence',
+          'index': picks.first,
+          'multiPick': picks,
+          'pickOffset': count,
+        });
+        expect(remaining.numbered, picks);
+        expect(remaining.groupLength, 4);
+        final android = mobileHints(remaining, 3);
+        expect(android['stepCount'], 4 - count);
+        expect(android['pickOffset'], count);
+        expect((android['marks'] as List).length, 4 - count);
+        expect((android['marks'] as List).every((m) => m[3] == ''), true);
+        // Redrawing after a fresh score must produce the same Windows
+        // outline and actual digits as continuing without a pause.
+        final before = await drawHints(original, 1, skip: count);
+        final after = await drawHints(remaining, 3);
+        expect(after, before);
+        if (count < 3) {
+          expect(await drawHints(remaining, 1, skip: 1),
+              await drawHints(original, 1, skip: count + 1));
+        }
+      }
+    });
+  });
+
   test('Windows keeps the remaining labels only after a matching partial move',
       () {
     final b = frame()..apply(advice);
@@ -388,6 +619,23 @@ void main() {
     expect(frame(gone: [1], hand: [2]).pickedPrefix(b), 0);
     expect(frame(gone: [1], hand: [1], window: 43).pickedPrefix(b), 0);
     expect(frame(gone: order).pickedPrefix(b), 0);
+  });
+
+  test('a visible triple keeps the next badge without confirming the hand', () {
+    final b = frame(hand: [1, 1, 4, 4, 5, 7])
+      ..apply({...advice, 'multiPick': order.take(4).toList()});
+    final run = PickRun((board: b, pixels: null));
+    final during = frame(at: 200, gone: [1], hand: [1, 1, 1, 4, 4, 5, 7]);
+    expect(during.pickedPrefix(b, allowFalling: true, requireTray: true), 0);
+    expect(run.follow((board: during, pixels: null)), isTrue);
+    expect(run.skipped, 1);
+    expect(
+        frame(gone: [1], hand: [1, 1, 1, 4, 5, 4, 7])
+            .pickedPrefix(b, allowFalling: true),
+        0);
+    final settled = frame(at: 520, gone: [1], hand: [4, 4, 5, 7]);
+    expect(run.follow((board: settled, pixels: null)), isTrue);
+    expect(run.skipped, 1);
   });
 
   testWidgets('Windows draws all badges and retires consumed ones',
@@ -416,7 +664,7 @@ void main() {
     });
   });
 
-  test('only an advance restarts the 800 ms quiet period', () {
+  test('only an advance restarts the two second quiet period', () {
     final b = frame()..apply(advice);
     final run = PickRun((board: b, pixels: null));
     bool seen(int time, List<int> gone, List<int> hand) => run
@@ -427,7 +675,8 @@ void main() {
         seen(950, [1, 0, 2], []), isTrue); // a triple, two taps between reads
     expect(run.skipped, 3);
     expect(seen(1749, [1, 0, 2], []), isTrue);
-    expect(seen(1750, [1, 0, 2], []), isFalse);
+    expect(seen(2949, [1, 0, 2], []), isTrue);
+    expect(seen(2950, [1, 0, 2], []), isFalse);
     expect(b.numbered, order);
     expect(b.best, b.tiles[1]);
   });
@@ -464,6 +713,13 @@ void main() {
     expect(moving([1]), isTrue);
     expect(moving([1, 0], error: 'motion'), isTrue);
     expect(moving([1, 0, 8]), isTrue);
+    expect(run.skipped, 1);
+    expect(
+        run.follow((
+          board: frame(gone: [1, 0], hand: [1, 1]),
+          pixels: pixelsWithChanges(b, [1, 0])
+        )),
+        isTrue);
     expect(run.skipped, 2);
     expect(moving([1, 0, 5]), isTrue); // Brief overlap on a later badge.
     expect(run.skipped, 2);
@@ -472,8 +728,24 @@ void main() {
     expect(moving(order), isFalse);
   });
 
-  test('a readable frame corrects a flying tile covering the second target',
-      () {
+  test('a repeated overlap waits for the tray before skipping a badge', () {
+    final b = frame()..apply(advice);
+    final run = PickRun((board: b, pixels: pixelsWithChanges(b, [])));
+    for (final sample in [
+      frame(at: 200, error: 'motion'),
+      frame(at: 360, error: 'motion'),
+      frame(at: 520, gone: [1, 0], hand: [1]),
+    ]) {
+      expect(run.follow((board: sample, pixels: pixelsWithChanges(b, [1, 0]))),
+          isTrue);
+      expect(run.skipped, 1);
+    }
+    expect(run.follow((board: frame(at: 680, gone: [1, 0, 2]), pixels: null)),
+        isTrue);
+    expect(run.skipped, 3);
+  });
+
+  test('a flying tile cannot skip the second target in one frame', () {
     final b = frame()..apply(advice);
     final run = PickRun((board: b, pixels: pixelsWithChanges(b, [])));
     expect(
@@ -482,6 +754,7 @@ void main() {
           pixels: pixelsWithChanges(b, [1, 0])
         )),
         isTrue);
+    expect(run.skipped, 1);
     expect(
         run.follow((
           board: frame(at: 360, gone: [1], hand: [1]),
@@ -498,7 +771,7 @@ void main() {
     expect(run.skipped, 1);
     expect(
         run.follow((
-          board: frame(at: 1000, gone: [1], hand: [1]),
+          board: frame(at: 2200, gone: [1], hand: [1]),
           pixels: pixelsWithChanges(b, [1])
         )),
         isFalse);

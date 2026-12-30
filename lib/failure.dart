@@ -10,15 +10,41 @@ const images = MethodChannel('dev.huangrass.tiles/images');
 /// Only the problematic sample is kept. Never fall back to a later screen grab.
 class FrameIssue {
   FrameIssue(this.title, this.detail,
-      {this.code = 'R00', this.action = '', this.sample, this.timing});
+      {this.code = 'R00',
+      this.action = '',
+      this.sample,
+      this.timing,
+      this.captureFacts});
   final String title, detail, code, action;
+  final String? captureFacts;
   final ScanResult? sample;
   final LiveTiming? timing;
   FrameIssue withTiming(LiveTiming value) => FrameIssue(title, detail,
-      code: code, action: action, sample: sample, timing: value);
+      code: code,
+      action: action,
+      sample: sample,
+      timing: value,
+      captureFacts: captureFacts);
+
+  static FrameIssue fromCapture(WindowCaptureFailure failure) {
+    if (failure.possiblePermissionIssue) {
+      return FrameIssue(
+          '游戏窗口权限高于助手', '游戏以管理员权限运行，助手是普通权限，可能影响取图。请先用普通权限重启游戏，或以管理员身份运行助手。',
+          code: 'C03', action: '请先用普通权限重启游戏', captureFacts: failure.facts);
+    }
+    if (failure.stage == CaptureStage.hung) {
+      return FrameIssue('游戏窗口暂时没有响应', '请等游戏恢复响应后重试。',
+          code: 'C01', captureFacts: failure.facts);
+    }
+    final issue = FrameIssue.describe(
+        failure.stage == CaptureStage.blank ? 'blank' : 'grab', null);
+    return FrameIssue(issue.title, issue.detail,
+        code: issue.code, action: issue.action, captureFacts: failure.facts);
+  }
+
   ScanResult? get frame => sample?.pixels == null ? null : sample;
-  static const _waitNote = '已保留上次确认的进度。请暂停取牌，等助手自动核对。若仍未恢复，建议在游戏中重开一局。';
-  static const _waitAction = '先等自动核对，仍未恢复请在游戏中重开';
+  static const _waitNote = '已保留上次确认的进度。请停手等自动核对。仍未恢复时，请先保存诊断图，再在游戏中重开。';
+  static const _waitAction = '先停手等核对，仍未恢复请保存诊断图后在游戏中重开';
 
   static bool awaitingPick(Board b) =>
       b.advice['awaitingMove'] == true && b.advice['outOfSync'] == true;
@@ -98,8 +124,9 @@ class FrameIssue {
           code: 'R05', action: '请先停止取牌，等动画结束'),
       'unknown' => FrameIssue('明牌图案无法确认', '已认出 ${b?.found ?? 0} 张明牌，另有图案无法匹配。',
           code: 'R06', action: '已识别 ${b?.found ?? 0} 张，请检查遮挡或变色动画'),
-      'patterns' => FrameIssue('图案与本地图库不匹配', '只有换过整套图案才需重新学习。换过主题请先切回「经典主题」。',
-          code: 'R07', action: '请检查图案包，换过主题请先切回经典'),
+      'patterns' => FrameIssue(
+          '图案与本地图库不匹配', '请移开遮挡牌面的浮窗，确认已用经典主题。可保存诊断图对照本地图案，检查是否有残缺或重复。',
+          code: 'R07', action: '请检查遮挡和主题，保存诊断图对照图库'),
       'planner' => FrameIssue('评分计算失败', '本次没有得到选牌结果，请稍后重试。',
           code: 'P03', action: '未得到选牌结果，请稍后重试'),
       'overlay' => FrameIssue('无法显示悬浮提示', '已识别牌面，但标记未能显示在游戏上。',
@@ -110,10 +137,19 @@ class FrameIssue {
       'blank' => FrameIssue('采集画面为空', '游戏窗口返回了黑屏或白屏。',
           code: 'C02', action: '请检查游戏窗口是否正常显示'),
       'projection' => FrameIssue(
-          '共享画面为空', '若能看到游戏，请在设置中搜索「屏幕共享保护」，检查微信或抖音是否受保护，并确认共享整个屏幕。',
+          '共享画面为空', '如果手机上能看到游戏，请在系统设置中搜索「屏幕共享保护」，检查微信或抖音是否受保护。确认共享整个屏幕后，切回游戏重试。',
           code: 'C02', action: '若游戏可见，请检查「屏幕共享保护」和共享范围'),
-      'noFrame' => FrameIssue('尚未收到共享画面', '请停止共享，再重新授权共享整个屏幕。',
+      'noFrame' => FrameIssue('尚未收到共享画面', '请结束其他录屏或投屏，点「重新授权」，选择共享整个屏幕，再切回游戏。',
           code: 'C01', action: '请重新授权共享整个屏幕'),
+      'noBoard' => FrameIssue('已收到画面，未识别到牌面',
+          '请进入第二关并收起弹窗。若牌面已经可见，请确认共享整个屏幕，检查「屏幕共享保护」和游戏主题，再点悬浮球里的「重新检测」。',
+          code: 'C04', action: '已进第二关请检查共享范围、屏幕共享保护和主题'),
+      'hiddenProjection' => FrameIssue('共享内容不可见',
+          '请把游戏切到前台，退出分屏或小窗。内容可见后会自动继续。若共享了其他应用，请重新授权共享整个屏幕。',
+          code: 'C05', action: '请切回游戏，或重新授权共享整个屏幕'),
+      'coveredProjection' => FrameIssue('共享画面中部大面积纯色',
+          '请先收起弹窗。如果能看到完整牌面，请在系统设置中搜索「屏幕共享保护」，检查微信或抖音是否受保护，再确认共享整个屏幕。受保护的内容可能无法共享。',
+          code: 'C06', action: '请收起弹窗，检查屏幕共享保护和共享范围'),
       'move' => FrameIssue(
           '还不能确定取走了哪张牌',
           [
@@ -132,10 +168,15 @@ class FrameIssue {
         board.error == 'blank' ||
         pixels == null ||
         pixels.isEmpty ||
-        pixels.length != board.width * board.height * 4) pixels = null;
+        board.captureWidth <= 0 ||
+        board.captureHeight <= 0 ||
+        pixels.length != board.captureWidth * board.captureHeight * 4) {
+      pixels = null;
+    }
     return FrameIssue(title, detail,
         code: code,
         action: action,
+        captureFacts: captureFacts,
         sample: (board: board, pixels: pixels),
         timing: timing ?? this.timing);
   }

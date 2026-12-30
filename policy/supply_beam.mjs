@@ -122,21 +122,25 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     const gains=Array.from(depths,d=>d-(opt.cost??1.15));
     let size=1,best=-Infinity,chosen=-1,discount=1;
     const stop=opt.discount??.9;
-    // Only the ordinary visible search has a native equivalent. Keep the
-    // JS path for older hosts, wide masks, timers and other scoring rules.
-    if(opt.nativeBeam && typeof globalThis.visibleBeam==='function' && !wide && leaf &&
-       !clock && !links && !odds && !opt.reserve && !diversity && !exposure && !progress &&
+    // The visible search is shared across modes. Keep JS for older hosts,
+    // wide masks, predicted edges and unsupported scoring rules. A
+    // payout terminates the route and cannot be part of a live prefix.
+    if(opt.nativeBeam && typeof globalThis.visibleBeam==='function' && !wide &&
+       !(clock && route) && !links && !odds && !diversity && !exposure && !progress &&
        !spare && !safety && !fallback && !pairCredit && !scarce && !secure && !waiting &&
        !grouped && !complete && !partial) {
         // Layout shared with native/mapped/visible_beam.hpp. Zero faces
         // have no known route. The result reuses the front of this buffer.
-        const data=new Float64Array(14+6*n);
+        const data=new Float64Array(14+6*n+(clock?4:0));
+        if(clock)data.set([v.collected,+!!v.items.revive,takeGold,missGold],14+6*n);
         data.set([width,horizon,cap,transfer||0,root.one,root.two,root.load,weight,
             penalty,cost,isolation,variety,supply,stop]);
         for(let i=0,j=14;i<n;i++,j+=6) {
             if(!paths[i]) continue;
             data[j]=f[i];
-            data[j+1]=(cards[i].ready?1:0)|(leaf[i]?2:0)|(cards[i].id===v.lastUndo?4:0);
+            data[j+1]=(cards[i].ready?1:0)|(leaf?.[i]?2:0)|(cards[i].id===v.lastUndo?4:0)|
+                (leaf?.[i] && opt.reserve && cards[i].reserve?8:0);
+            if(clock && gold[i])data[j+1]|=(cards[i].ready?cards[i].gold:4)<<4;
             data[j+2]=gains[i];
             data[j+3]=m0[i]>>>0;
             data[j+4]=m1[i]>>>0;
