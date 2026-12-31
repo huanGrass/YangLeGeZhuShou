@@ -1,6 +1,14 @@
 // Compile with ProjectionHealth.kt. Virtual main-thread time, no sleeping.
 package dev.huangrass.tile_snapshot
 
+private class Frame : AutoCloseable {
+    var closed = false
+    override fun close() {
+        check(!closed)
+        closed = true
+    }
+}
+
 fun main() {
     var now = 0L
     val pending = mutableMapOf<Runnable, Long>()
@@ -19,14 +27,20 @@ fun main() {
     var interacting = false
     var retries = 0
     val reports = mutableListOf<Pair<String, Long>>()
-    val health = ProjectionHealth({ now }, { task, delay -> pending[task] = now + delay },
+    val frames = mutableListOf<Frame?>()
+    val health = ProjectionHealth<Frame>({ now }, { task, delay -> pending[task] = now + delay },
         { pending.remove(it) }, { interacting }, { retries++ },
-        { problem, wait -> reports += problem.cause to wait })
+        { problem, wait, frame ->
+            check(frame?.closed != true)
+            frames += frame
+            reports += problem.cause to wait
+        })
 
     for (problem in ProjectionProblem.entries) {
         retries = 0
         reports.clear()
-        health.watch(problem)
+        val first = Frame()
+        health.watch(problem, first)
         advance(3999)
         check(retries == 0 && reports.isEmpty())
         advance(1)
@@ -36,8 +50,13 @@ fun main() {
         check(!health.alerted)
         advance(1)
         check(health.alerted && reports.single() == (problem.cause to wait))
+        val unavailable = problem == ProjectionProblem.NO_FRAME || problem == ProjectionProblem.HIDDEN
+        check(frames.last() === (if (unavailable) null else first))
+        check(first.closed)
         repeat(120) {
-            health.watch(problem)
+            val ignored = Frame()
+            health.watch(problem, ignored)
+            check(ignored.closed)
             advance(1000)
         }
         check(pending.isEmpty() && reports.size == 1 && retries <= 1)
@@ -47,11 +66,14 @@ fun main() {
     // Blank and partially obscured frames alternate as system UI is drawn.
     retries = 0
     reports.clear()
-    repeat(100) {
-        health.watch(if (it % 2 == 0) ProjectionProblem.BLANK else ProjectionProblem.COVERED)
+    val moving = List(100) { Frame() }
+    repeat(moving.size) {
+        health.watch(if (it % 2 == 0) ProjectionProblem.BLANK else ProjectionProblem.COVERED, moving[it])
+        if (it > 0) check(moving[it - 1].closed)
         advance(100)
     }
     check(reports.single() == ("coveredProjection" to 10000L) && retries == 1)
+    check(frames.last() === moving.last() && moving.last().closed)
     health.clear()
 
     // Pause, returning to the assistant, rotation, a board or a stopped
@@ -59,9 +81,11 @@ fun main() {
     reports.clear()
     retries = 0
     for (delay in listOf(0L, 3999L, 4001L, 9999L)) {
-        health.watch(ProjectionProblem.NO_FRAME)
+        val pendingFrame = Frame()
+        health.watch(ProjectionProblem.UNKNOWN, pendingFrame)
         advance(delay)
         health.clear()
+        check(pendingFrame.closed)
         advance(60000)
         check(pending.isEmpty() && reports.isEmpty())
     }
@@ -117,13 +141,17 @@ fun main() {
     reports.clear()
     health.watch(ProjectionProblem.UNKNOWN)
     advance(15000)
-    health.watch(ProjectionProblem.BLURRED)
+    val transient = Frame()
+    health.watch(ProjectionProblem.BLURRED, transient)
     advance(3000)
     health.watch(ProjectionProblem.UNKNOWN)
+    check(transient.closed)
     advance(1000)
     check(reports.single().first == "noBoard")
-    health.watch(ProjectionProblem.BLURRED)
+    val blurred = Frame()
+    health.watch(ProjectionProblem.BLURRED, blurred)
     advance(4000)
     check(reports.last() == ("blurredProjection" to 23000L))
+    check(frames.last() === blurred && blurred.closed)
     health.clear()
 }

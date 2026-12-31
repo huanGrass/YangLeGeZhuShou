@@ -49,13 +49,16 @@ function stackMotion(old,now,pitch,contenders=null,transfer=false) {
             continue;
         }
         if(next.face!==c.face)continue;
-        if(c.blind || next.blind) pairs.push([c,next]);
+        // Only an unmapped site needs the next scan to identify a stack.
+        // A projected ordinary top remains a reference for camera motion.
+        const nextBlind=c.slot==null ? next.blind : c.blind;
+        if(c.blind || nextBlind) pairs.push([c,next,nextBlind]);
         else anchors.push([next.x-c.x,next.y-c.y]);
     }
     const median=k=>anchors.length<2 ? 0 :
         anchors.map(d=>d[k]).sort((a,b)=>a-b)[Math.floor(anchors.length/2)];
     const x=median(0),y=median(1);
-    for(const [c,next] of pairs){
+    for(const [c,next,nextBlind] of pairs){
         const dx=(next.x-c.x-x)/pitch,dy=(next.y-c.y-y)/pitch;
         const ax=Math.abs(dx),ay=Math.abs(dy);
         const depth=depthOf(c), left=depthOf(next);
@@ -72,11 +75,11 @@ function stackMotion(old,now,pitch,contenders=null,transfer=false) {
         const fixed=!ax && !ay && !offset;
         // A verified tray-only transfer may obscure the stripes. Require
         // both measurements to be shorter than the shortest legal slide.
-        if(transfer && (c.blind!==next.blind || depth!==left) &&
+        if(transfer && (c.blind!==nextBlind || depth!==left) &&
            Math.max(ax,ay,offset)<1/8-.045){
             drift.set(next,c);
             motion.set(c,'drift');
-        }else if(c.blind && next.blind && Math.max(ax,ay,offset)<tolerance &&
+        }else if(c.blind && nextBlind && Math.max(ax,ay,offset)<tolerance &&
            (fixed || Math.abs(lost)<=1) && (ax || ay || lost)){
             drift.set(next,c);
             motion.set(c,still?'still':'drift');
@@ -580,6 +583,20 @@ export class HintSession {
             // the ID of an observed board tile or a reserve column.
             const previous=input.undoFace ? {id:0,face:input.undoFace} : null;
             s.resume(previous,input.pendingShuffle);
+        }
+        // Keep two independent pre-pick views for checking an isolated
+        // depth reading. Idle scans and failed probes cannot advance them.
+        if(!this.matched && (card || item || gap)){
+            this.earlierPick=card && !item && !gap && this.beforePick ?
+                {view:this.beforePick,picked:this.picked} : null;
+            // Mid-round sessions have no learning trace. Remember measured
+            // sites even after their stripes disappear. Forks share the old
+            // array, so only append by replacing it.
+            const known=this.stackSites??[];
+            const added=previous.cards.filter((c,i)=>!c.parents.length && !c.reserve && c.blind &&
+                (i===card?.index ? card.value.blind : depthOf(c)>1) && !known.some(p=>
+                    Math.max(Math.abs(p.x-c.x),Math.abs(p.y-c.y))<.075*s.pitch));
+            if(added.length)this.stackSites=known.concat(added.map(({x,y})=>({x,y})));
         }
         if(gap){
             s.commitGroup(gap,item,hand,change.transferAt);

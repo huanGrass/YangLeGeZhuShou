@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:pub_semver/pub_semver.dart';
 
 const appName = '羊了个助手';
-const appVersion = '1.0.17';
+const appVersion = '2.0.0';
 final currentVersion = Version.parse(appVersion);
 const repository = 'huanGrass/YangLeGeZhuShou';
 const projectUrl = 'https://github.com/$repository';
@@ -22,23 +22,16 @@ enum PackageTarget {
 
   bool accepts(String name, Version version) {
     final file = name.toLowerCase();
-    final v = version.toString().toLowerCase();
-    // Match full installers only, never a patch, source archive or the
-    // other architecture. Support both historical and native build names.
-    final prefixes = [
-      'yanglegezhushou-$v',
-      'tilesnapshot-$v',
-      'tile-snapshot-v$v',
-      'tile-snapshot-$v'
-    ];
-    if (this == windows) {
-      return prefixes
-          .any((p) => file == '$p-x64.zip' || file == '$p-win-x64.zip');
-    }
-    final abi = this == arm64 ? 'arm64-v8a' : 'x86_64';
-    return file == 'app-$abi-release.apk' ||
-        prefixes.any(
-            (p) => file == '$p-android-$abi.apk' || file == '$p-android.apk');
+    // 1.x shares the release feed but has a different app ID and signer.
+    // Generic Flutter names would also be offered by the old updater.
+    if (version.major < 2) return false;
+    final suffix = switch (this) {
+      PackageTarget.windows => 'x64.zip',
+      PackageTarget.arm64 => 'android-arm64-v8a.apk',
+      PackageTarget.x64 => 'android-x86_64.apk',
+    };
+    return file ==
+        'yanglegezhushou2-${version.toString().toLowerCase()}-$suffix';
   }
 }
 

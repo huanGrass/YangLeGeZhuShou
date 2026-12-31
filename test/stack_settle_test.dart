@@ -54,6 +54,18 @@ Board board(List<int> hand,
 }
 
 void main() {
+  test('the verified map identifies which faces need stack settling', () {
+    final prior = board([])
+      ..apply({
+        'complete': true,
+        'mappedStacks': [1]
+      });
+    expect(board([1]).needsStackSettle(prior), isFalse);
+    expect(board([2]).needsStackSettle(prior), isTrue);
+    expect(prior.observed[1]['blind'], isFalse);
+    expect(prior.observed[3]['blind'], isTrue);
+  });
+
   for (final marked in [false, true]) {
     test('a vacated board tile sharing a stack face, marked=$marked', () {
       final prior = board([1, 2], marked: marked);

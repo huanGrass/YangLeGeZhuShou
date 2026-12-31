@@ -13,7 +13,7 @@ import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap,visiblePicks} from './snapshot_sequence.mjs';
 import {expectedMoves,matchExpected,remainingMoves} from './expected_moves.mjs';
-import {repeatCandidates,singleBoardSource,followRepeat,comparePicks} from './pick_recovery.mjs';
+import {repeatCandidates,singleBoardSource,followRepeat,comparePicks,recoverPlainPick} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
@@ -530,7 +530,8 @@ class SnapshotHint extends PlayHint {
         // round, and a pending choice alone cannot authorize a pick.
         const recovered=checkGap(this,input,true,problem) ??
             followRepeat(this,input,this.pendingRepeat) ??
-            (this.awaitingMove && singleBoardSource(this,input,repeatCandidates(this,input)));
+            (this.awaitingMove && (recoverPlainPick(this,input) ??
+                singleBoardSource(this,input,repeatCandidates(this,input))));
         if(!recovered){
             this.gapProblem=problem.failure;
             return null;

@@ -140,7 +140,6 @@ class LiveService : Service() {
     }
 
     private fun errorPixels(id: Int): ByteArray? {
-        // A colour/shape guess alone never makes a screen exportable.
         if (!canExport) return ByteArray(0)
         val image = held ?: return null
         if (closed || id != heldId) return null
@@ -237,8 +236,8 @@ class LiveService : Service() {
             orientation = CaptureOrientation(screen)
             controls = FloatingControls(this, screen.width, screen.height, ::changePause,
                 ::menuClosed, ::saveDiagnostic, ::recheck) { finishSession() }
-            // One retained board, one in-flight scan and a deferred frame
-            // still leave two free slots for acquireLatestImage to drain.
+            // Retain a board OR a projection sample. With a scan in flight
+            // and one deferred frame, acquireLatestImage still has two slots.
             val source = ImageReader.newInstance(screen.width, screen.height, PixelFormat.RGBA_8888, 5)
             reader = source
             source.setOnImageAvailableListener({ scheduleRead() }, main)
@@ -347,24 +346,28 @@ class LiveService : Service() {
         if (closed || paused || inAssistant || (layer?.diagnostic == null && !health.alerted)) return
         channel?.invokeMethod("saveDiagnostic", null, object : Reply() {
             override fun success(result: Any?) {
-                val text = if (result == true) "诊断图已保存" else "保存未完成，可回助手重试"
+                val text = if (result == true) "诊断图已保存，分享前请给个人信息打码" else "保存未完成，可回助手重试"
                 android.widget.Toast.makeText(this@LiveService, text, android.widget.Toast.LENGTH_SHORT).show()
             }
         })
     }
 
-    private fun warn(text: String, cause: String?, projectionWait: Long? = null) {
+    private fun warn(text: String, cause: String?, projectionWait: Long? = null,
+                     projectionFrame: Image? = null) {
         if (closed || paused || inAssistant) return
         val version = revision
         val elapsed = if (projectionWait == null) timings(version) else
             feedback.counters() + mapOf("wait" to projectionWait, "phase" to "projection",
                 "projection" to projectionWait, "total" to projectionWait)
-        // Only a timeout on this exact, identified game frame may attach an
-        // image. Never substitute the last board for an empty projection.
-        val pixels = if (cause == null || cause == "overlay") {
-            if (heldId == version && canExport) runCatching { errorPixels(version) }.getOrNull()
-            else storedPixels(version)
-        } else null
+        // Projection checks own the frame that led to the warning. Never
+        // substitute a previous game board or a later screen at save time.
+        val pixels = when {
+            projectionWait != null -> projectionFrame?.let { runCatching { maskedPixels(it) }.getOrNull() }
+            cause == null || cause == "overlay" ->
+                if (heldId == version && canExport) runCatching { errorPixels(version) }.getOrNull()
+                else storedPixels(version)
+            else -> null
+        }
         // A scan following a known board may still be running at the deadline.
         // Allow a text-only report in the app. The new screen is unverified,
         // so do not export it or put a diagnostic over it.
@@ -378,7 +381,6 @@ class LiveService : Service() {
                 if (scanningOnly) return
                 val diagnostic = result as? Map<*, *> ?: return
                 // No full-screen diagnostic over the launcher or other apps.
-                // The floating menu can still save the text-only report.
                 if (projectionWait != null) {
                     if (!closed && health.alerted) controls?.enableSave(true)
                     return
@@ -403,21 +405,22 @@ class LiveService : Service() {
         health.clear()
     }
 
-    private fun watchProjection(problem: ProjectionProblem) {
+    private fun watchProjection(problem: ProjectionProblem, frame: Image? = null) {
         if (health.problem == null) feedback.ready(when (problem) {
             ProjectionProblem.NO_FRAME -> "等待共享画面"
             ProjectionProblem.HIDDEN -> "共享内容不可见，请切回游戏"
             else -> "等待游戏画面"
         })
-        health.watch(problem)
+        health.watch(problem, frame)
     }
 
-    private fun projectionWarning(problem: ProjectionProblem, elapsed: Long) {
+    private fun projectionWarning(problem: ProjectionProblem, elapsed: Long, frame: Image?) {
         if (closed || paused || suspended || inAssistant) return
-        controls?.setStatus(problem.hint, true)
+        val status = if (frame == null) problem.hint else "${problem.hint} · 分享截图前请打码"
+        controls?.setStatus(status, true)
         controls?.enableRetry(problem != ProjectionProblem.HIDDEN)
         android.widget.Toast.makeText(this, problem.hint, android.widget.Toast.LENGTH_LONG).show()
-        warn(problem.hint, problem.cause, elapsed)
+        warn(problem.hint, problem.cause, elapsed, frame)
     }
 
     private fun reconnect() {
@@ -610,7 +613,7 @@ class LiveService : Service() {
                     }
                     held = image
                     heldId = version
-                    canExport = parsed?.optBoolean("offBoard", true) == false
+                    canExport = parsed != null
                     if (version == revision) {
                         frame.enter("settle", SystemClock.uptimeMillis())
                         scanArea = area
@@ -627,9 +630,10 @@ class LiveService : Service() {
                             if (awaitingDeal) feedback.ready("等待牌面稳定")
                             else feedback.waiting("等待牌面稳定", "画面持续变化，等待稳定")
                         }
-                    } else if (version != revision && bank === refs && !boardSeen &&
+                    } else if (bank === refs && !boardSeen &&
                         (serialized == "" || serialized == "blank" || serialized == "blurred")) {
-                        // A moving non-game screen can supersede every deliver().
+                        // A moving screen can supersede every delayed delivery.
+                        // Classify now when there is no board to retire.
                         checkMissingBoard(serialized, samples)
                     }
                     val wait = when {
@@ -741,7 +745,10 @@ class LiveService : Service() {
         waitingForBoard = true
         boardSeen = false
         awaitingDeal = true
-        watchProjection(problem)
+        clearAccepted()
+        val frame = held
+        held = null
+        watchProjection(problem, frame)
     }
 
     private fun deliver(frame: LiveFrameTimer, json: String?, obstructed: Boolean, tray: TrayProbe?) {
@@ -763,14 +770,11 @@ class LiveService : Service() {
         }
         if (!json.startsWith("{")) {
             frame.enter("projection", SystemClock.uptimeMillis())
-            clearAccepted()
+            // After a known board, wait for the off-board result to settle.
+            // Otherwise the health check already owns this frame.
+            if (held != null) checkMissingBoard(json, signature)
             releaseFrame()
             scanning = false
-            // The native filter found no game board. No pixels or other
-            // screen contents are passed to the assistant in this state.
-            // The regular recognizer always runs first. Only an unrecognized
-            // projection can reach the overlay-aware fallback, never a board.
-            checkMissingBoard(json, signature)
             inGame = false
             showControls()
             if (deferred != null) scheduleRead()

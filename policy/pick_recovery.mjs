@@ -9,13 +9,16 @@ const point=c=>[c.x,c.y,c.face,c.reserve?'reserve':c.blind?'stack':'board'];
 const same=(a,b)=>a.length===b.length && a.every((f,i)=>b[i]===f);
 const ordinary=c=>!c.marked && c.gold==null && !c.stack?.bolts?.length && c.face>=1 && c.face<=16;
 
-const stationary=(c,t,pitch)=>near(c,t,.035*pitch) && t.face===c.face &&
-    !!t.blind===!!c.blind && c.stack?.remaining===t.stack?.remaining &&
-    c.rim?.count===t.rim?.count;
+// A mapped ordinary top has no stack depth, even if stripes appeared
+// beside it. Every candidate still needs a complete projection below.
+function stationary(c,t,pitch){
+    if(!near(c,t,.035*pitch) || t.face!==c.face)return false;
+    if(c.slot!=null && !c.blind)return true;
+    if(c.slot==null && !!t.blind!==!!c.blind)return false;
+    return c.stack?.remaining===t.stack?.remaining && c.rim?.count===t.rim?.count;
+}
 
-// Identical tops after one pick are ambiguous even if a hint pointed
-// at one of them. Keep just one pending observation per verified frame.
-export function repeatCandidates(game,input){
+function ordinaryRetry(game,input){
     const s=game.session, old=game.frame?.view;
     if(!old || game.simulating || game.paid || input.confirmPick!=null || input.returned ||
        input.spent?.length || input.pendingShuffle || input.colorFaces?.length ||
@@ -23,7 +26,60 @@ export function repeatCandidates(game,input){
        game.history?.pendingReveal!=null || Math.abs(input.pitch-s.pitch)>4)return null;
     if(old.tray.length>=7 || input.tray.length>=7 || !old.tray.concat(input.tray).every(f=>f>=1 && f<=16) ||
        !old.cards.every(ordinary) || !input.cards.every(ordinary))return null;
-    const before=tops(old), after=tops(input);
+    return old;
+}
+
+// A covered neighbour can look like several stripes for a single turn.
+// Only correct the departing card, after two verified picks elsewhere
+// saw the same plain top. Never count repeated scans as independent proof.
+export function recoverPlainPick(game,input){
+    const {earlierPick:earlier,beforePick,session:s,history}=game;
+    if(game.matched || !earlier || !beforePick || game.pendingRepeat ||
+       input.reviveUncertain || input.inferredRevival || input.repeatTray)return null;
+    const old=ordinaryRetry(game,input);
+    if(!old || Object.keys(old.items).some(k=>!!old.items[k]!==!!input.items[k]))return null;
+    const before=tops(old), after=tops(input), pitch=s.pitch;
+    if(before.length!==after.length+1 || after.filter(c=>!c.reserve && !c.blind).length<3)return null;
+    const gone=before.filter(c=>!after.some(t=>near(c,t,.35*pitch)));
+    if(gone.length!==1)return null;
+    const [c]=gone;
+    if(c.reserve || !c.blind || !(c.stack?.remaining>1 || c.rim?.count>1) ||
+       !same(insert(old.tray,c.face),input.tray))return null;
+    const rest=new Set(after);
+    for(const other of before){
+        if(other===c)continue;
+        const peers=after.filter(t=>stationary(other,t,pitch));
+        if(peers.length!==1 || !rest.delete(peers[0]))return null;
+        if(other.blind && (other.rim?.dx!==peers[0].rim?.dx ||
+            JSON.stringify(other.stack?.path)!==JSON.stringify(peers[0].stack?.path)))return null;
+    }
+    const plain=(view,pick)=>{
+        if(near(c,pick,.35*pitch))return false;
+        const peers=tops(view).filter(t=>near(c,t,.035*pitch));
+        return peers.length===1 && peers[0].face===c.face && ordinary(peers[0]) &&
+            !peers[0].blind && !peers[0].rim && !peers[0].stack;
+    };
+    if(!plain(earlier.view,earlier.picked) || !plain(beforePick,game.picked))return null;
+    // A real stack can temporarily lose its stripes. Check earlier
+    // verified surfaces as well, including the origin of a nearby slide.
+    if(game.stackSites?.some(p=>near(c,p,.35*pitch)))return null;
+    const frame=game.project(input,c);
+    if(!frame)return null;
+    // Preserve the raw event for replay. Learn and undo the ordinary card
+    // only if both coordinate grids identify the same occurrence.
+    const value={...c,blind:false};
+    delete value.stack;
+    delete value.rim;
+    if(s.token(value)!==s.token(c) || history?.missingReveals(frame.view,value).length)return null;
+    return {frame,card:{value,index:old.cards.indexOf(c)},hand:input.tray};
+}
+
+// Identical tops after one pick are ambiguous even if a hint pointed
+// at one of them. Keep just one pending observation per verified frame.
+export function repeatCandidates(game,input){
+    const old=ordinaryRetry(game,input);
+    if(!old)return null;
+    const s=game.session, before=tops(old), after=tops(input);
     if(before.length!==after.length || !before.every(c=>after.filter(t=>stationary(c,t,s.pitch)).length===1))return null;
     const possible=before.filter(c=>same(insert(old.tray,c.face),input.tray));
     if(possible.length<2 || possible.length>16 || possible.some(c=>c.blind))return null;

@@ -472,8 +472,7 @@ void main() {
     expect(home(t).issue!.frame!.pixels, same(service.pixels));
   });
 
-  testWidgets(
-      'scan errors use native dimensions and blank warnings discard pixels',
+  testWidgets('a missing or truncated projection never reuses a game frame',
       (t) async {
     await start(t);
     await service.scan(5, json: '{');
@@ -483,9 +482,20 @@ void main() {
     await t.pump();
     expect(home(t).issue!.code, 'C02');
     expect(home(t).issue!.frame, isNull);
+    await service.send('liveWarning', {
+      'cause': 'noBoard',
+      'text': '未识别牌面',
+      'w': 320,
+      'h': 590,
+      'pixels': Uint8List(10),
+    });
+    await t.pump();
+    expect(home(t).issue!.frame, isNull);
+    expect(find.textContaining('诊断图只含文字'), findsOneWidget);
+    expect(find.text('保存异常截图'), findsNothing);
   });
 
-  testWidgets('projection checks keep progress and discard unrelated pixels',
+  testWidgets('only sharing warnings with a received frame offer screenshots',
       (t) async {
     await start(t);
     await service.scan(1);
@@ -503,6 +513,8 @@ void main() {
         'id': id++,
         'cause': cause,
         'text': '共享自检',
+        'w': 320,
+        'h': 590,
         'pixels': service.pixels,
         'timing': {'phase': 'projection', 'wait': 15000, 'total': 15000},
       });
@@ -515,9 +527,18 @@ void main() {
         expect(issue.detail, contains('重新检测'));
         expect(Diagnostic(issue, {}, null).banner, isNot(contains('slot')));
       }
-      expect(issue.frame, isNull);
+      final received = cause != 'noFrame' && cause != 'hiddenProjection';
+      if (received) {
+        expect(issue.frame!.pixels, same(service.pixels));
+        expect(issue.frame!.board.offBoard, isTrue);
+        expect(find.textContaining('分享前请给个人信息打码'), findsOneWidget);
+        expect(find.text('保存异常截图'), findsOneWidget);
+      } else {
+        expect(issue.frame, isNull);
+        expect(find.text('保存异常截图'), findsNothing);
+      }
+      expect(find.text('保存诊断图'), findsOneWidget);
       expect(find.text('重新授权'), findsOneWidget);
-      expect(find.text('保存异常截图'), findsNothing);
       expect(home(t).stats['verifiedSteps'], 69);
       await service.scan(id++);
       await t.pump();
@@ -526,6 +547,63 @@ void main() {
       expect(find.text('重新授权'), findsNothing);
       expect(service.commands, isEmpty);
     }
+  });
+
+  testWidgets('C04 keeps the shared pixels and timing after stopping',
+      (t) async {
+    await start(t);
+    await service.scan(1);
+    await service.send('liveWaiting');
+    final pixels = service.pixels;
+    await service.send('liveWarning', {
+      'id': 2,
+      'cause': 'noBoard',
+      'text': '未识别牌面',
+      'w': 160,
+      'h': 295,
+      'captureWidth': 320,
+      'captureHeight': 590,
+      'pixels': pixels,
+      'timing': {'phase': 'projection', 'wait': 15000, 'total': 15000},
+    });
+    service.pixels = Uint8List(pixels.length);
+    await service.send('liveStopped');
+    await t.pump();
+    final report = Diagnostic(home(t).issue!, {}, null);
+    expect(report.issue.frame!.pixels, same(pixels));
+    expect(report.facts, contains('屏幕采集 320×590'));
+    expect(report.facts, contains('15000 ms'));
+    expect(report.facts, isNot(contains('底槽 Y=')));
+    expect(service.requests, isEmpty);
+    expect(find.text('保存诊断图'), findsOneWidget);
+    await t.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(await report.encode());
+      final image = (await codec.getNextFrame()).image;
+      expect(image.width, 320);
+      expect(image.height, greaterThan(590));
+      expect((await image.toByteData())!.getUint8(0), 73);
+      image.dispose();
+      codec.dispose();
+    });
+  });
+
+  testWidgets('Android theme warnings keep the shared frame without a board',
+      (t) async {
+    await start(t);
+    await service.scan(1,
+        json: jsonEncode({
+          'w': 320,
+          'h': 590,
+          'trayY': 0,
+          'error': 'board',
+          'theme': 'faces',
+          'offBoard': true,
+          'cards': [],
+          'hand': [],
+        }));
+    await t.pump();
+    expect(home(t).issue!.code, 'T01');
+    expect(home(t).issue!.frame!.pixels, same(service.pixels));
   });
 
   testWidgets('new consent needs a user tap and a stopped session', (t) async {

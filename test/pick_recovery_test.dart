@@ -54,6 +54,148 @@ void main() {
     expect(two['expectedSteps'], 1);
   });
 
+  group('unmapped single pick after an isolated depth reading', () {
+    // P04. The middle shoe vanishes. Two other shoes and a real stack
+    // remain in place, and the tray gains the missing shoe.
+    const hand = [1, 1, 2, 3];
+    final fixed = [
+      card(135, 540, 4),
+      card(675, 540, 4),
+      card(675, 810, 5, depth: 3),
+      card(405, 540, 5),
+      card(135, 810, 7),
+    ];
+    Json shoe({bool path = false, int face = 4}) => path
+        ? card(405, 630, face, depth: 3)
+        : (card(405, 630, face)
+          ..['blind'] = true
+          ..['rim'] = {'dx': -1, 'count': 3, 'confidence': .9});
+    Json step(int n, Json top) => view([
+          for (var i = n; i < hand.length; i++)
+            card(135 + i * 135, 315, hand[i]),
+          top,
+          ...fixed
+        ], hand.take(n).toList());
+    void start({bool path = false, int face = 4, int noisyFrom = 4}) {
+      for (var n = 0; n <= 4; n++) {
+        final top = n >= noisyFrom
+            ? shoe(path: path, face: face)
+            : card(405, 630, face);
+        final result = engine.evaluate(step(n, top)..['multiStep'] = true);
+        expect(result['complete'], false);
+        expect(result['steps'], n);
+      }
+    }
+
+    for (final path in [false, true]) {
+      test('corrects once through checkpoint replay, path=$path', () {
+        start(path: path);
+        final saved = engine.read(log);
+        final last = jsonDecode(saved)['events'].last['cards'].first;
+        expect(last[path ? 'stack' : 'rim'], isNotNull);
+        final after = view(fixed.reversed.toList(), [...hand, 4]);
+        if (path) engine.close();
+        final result = engine.evaluate(after);
+        if (path) expect(result['restoredItems'], isNotNull);
+        expect(result['steps'], 5);
+        expect(result['outOfSync'], isNot(true));
+        expect(result['usedItem'], isNull);
+        final corrected = engine.read(log);
+        expect(jsonDecode(corrected)['events'][4]['cards'].first, last);
+        engine.close();
+        final again = engine.evaluate(after);
+        expect(again['restoredItems'], isNotNull);
+        expect(again['steps'], 5);
+        expect(engine.read(log), corrected);
+        final undo =
+            engine.evaluate(step(4, card(405, 630, 4))..['spent'] = ['undo']);
+        expect(undo['usedItem'], 'undo');
+        expect(undo['steps'], 4);
+      });
+    }
+
+    test('the exact triple clears once', () {
+      start(face: 1);
+      final after = view(fixed, [2, 3]);
+      for (var i = 0; i < 2; i++) {
+        final result = engine.evaluate(after);
+        expect(result['cleared'], 3);
+        expect(result['steps'], 5);
+      }
+    });
+
+    test('contradictory scans leave the same checkpoint available', () {
+      start();
+      final saved = engine.read(log);
+      const added = [...hand, 4];
+      for (final bad in [
+        view(fixed, [1, 1, 2, 4, 3]),
+        view(fixed.skip(1).toList(), added),
+        view([card(140, 540, 4), ...fixed.skip(1)], added),
+        view([card(135, 540, 6), ...fixed.skip(1)], added),
+        view([...fixed]..[2] = card(675, 810, 5, depth: 4), added),
+        view([...fixed, card(450, 675, 9)], added),
+        view(fixed, added)..['spent'] = ['move_out'],
+        view(fixed, added)..['returned'] = true,
+        view(fixed, added)..['pitch'] = 96,
+      ]) {
+        final r = engine.evaluate(bad);
+        expect(r['outOfSync'], true, reason: '$bad');
+        expect(r['index'], isNull);
+        expect(engine.read(log), saved);
+      }
+      expect(engine.evaluate(view(fixed, added))['steps'], 5);
+    });
+
+    test('idle scans do not establish two independent picks', () {
+      for (var i = 0; i < 4; i++) {
+        final still = view([card(405 + i % 2, 630, 4), ...fixed], []);
+        expect(engine.evaluate(still)['steps'], 0);
+      }
+      expect(engine.evaluate(view([shoe(), ...fixed], []))['steps'], 0);
+      final r = engine.evaluate(view(fixed, [4]));
+      expect(r['steps'], 0);
+      expect(r['awaitingMove'], true);
+    });
+
+    for (final first in [0, 1]) {
+      test('lost stripes cannot erase a known stack, starting at $first', () {
+        for (var n = first; n <= 4; n++) {
+          final top = n == 2 || n == 3 ? card(405, 630, 4) : shoe();
+          expect(engine.evaluate(step(n, top))['steps'], n - first);
+        }
+        final saved = first == 0 ? engine.read(log) : null;
+        final r = engine.evaluate(view(fixed, [...hand, 4]));
+        expect(r['awaitingMove'], true);
+        expect(r['steps'], 4 - first);
+        if (saved != null) expect(engine.read(log), saved);
+      });
+    }
+
+    test('joining mid-round can establish fresh ordinary evidence', () {
+      for (var n = 2; n <= 4; n++) {
+        final top = n < 4 ? card(405, 630, 4) : shoe();
+        expect(engine.evaluate(step(n, top))['steps'], n - 2);
+      }
+      final r = engine.evaluate(view(fixed, [...hand, 4]));
+      expect(r['steps'], 3);
+      expect(r['outOfSync'], isNot(true));
+    });
+
+    test('repeated depth still needs a successor even after many retries', () {
+      start(noisyFrom: 3);
+      final saved = engine.read(log);
+      for (var i = 0; i < 5; i++) {
+        final r = engine.evaluate(view(fixed, [...hand, 4]));
+        expect(r['steps'], 4);
+        expect(r['awaitingMove'], true);
+        expect(engine.read(log), saved);
+      }
+      final slide = view([...fixed, card(394, 630, 4)], [...hand, 4]);
+      expect(engine.evaluate(slide)['steps'], 5);
+    });
+  });
+
   group('shuffle', () {
     // P01: eight of nine board tops change. The two reserve cards and
     // the five tray cards, including the pair, stay exactly where they were.
@@ -447,6 +589,34 @@ void main() {
     expect(engine.evaluate(next)['steps'], 2);
   });
 
+  test('verified stack indices follow the scan order, not the raw stripes', () {
+    final play = Play(engine);
+    final cards = [...surface];
+    cards[1] = card(270, 360, 2, depth: 3);
+    engine.cloudMaps = {
+      'date': '2026-12-30',
+      'daily': {
+        'mode': 'ordinary',
+        'colors': [],
+        'layout': [
+          for (final (i, c) in cards.indexed)
+            [c['x'] * 8 / 90, c['y'] * 8 / 90, i == 0 || i == 4, []],
+        ],
+      },
+      'world': {'layout': []}
+    };
+    final start = frame(cards, []);
+    final first = play.analyze(start, {});
+    expect(first['mappedStacks'], [0, 4]);
+    expect(first['blind'], 2);
+    expect(start.observed[0]['blind'], false);
+    expect(start.observed[1]['blind'], true);
+    final next = frame(cards.reversed.toList(), []);
+    final reordered = play.analyze(next, {});
+    expect(reordered['mappedStacks'], [7, 11]);
+    expect(reordered['steps'], 0);
+  });
+
   test('a stationary two-tile mapped stack can look flat across a triple', () {
     // Only one edge is visible. Both raw scans report an ordinary face, but
     // projecting the first one onto the map makes the top a blind stack.
@@ -553,7 +723,10 @@ void main() {
     };
     expect(engine.evaluate(view(twins, []))['cloudMap']['kind'], 'daily');
     final saved = engine.read(log);
-    final after = view(twins.sublist(1), [1, 1]);
+    // The two equal tops are ordinary map sites even when a neighbouring
+    // edge looks like a measured stack in the intervening screenshot.
+    final noisy = [...twins]..[1] = card(315, 405, 1, depth: 3);
+    final after = view(noisy.sublist(1), [1, 1]);
     expect(
         engine.evaluate({
           ...after,
@@ -561,7 +734,7 @@ void main() {
         })['outOfSync'],
         true);
     for (int i = 0; i < 3; i++) {
-      final retry = engine.evaluate(view(twins, [1]));
+      final retry = engine.evaluate(view(i == 0 ? twins : noisy, [1]));
       expect(retry['awaitingMove'], true);
       expect(retry['comparison']['candidates'], hasLength(2));
       expect(retry['steps'], 0);

@@ -107,12 +107,15 @@ void main() {
     final decoded = await decode();
     expect(decoded['daily']['reviewV1'], choice);
     expect(decoded['world'].containsKey('reviewV1'), isFalse);
-    final branches = {...choice, 'plan': 'branches'};
-    data['daily']['reviewV1'] = {
-      ...branches,
-      'weights': [1, 2]
-    };
-    expect((await decode())['daily']['reviewV1'], branches);
+    for (final plan in ['branches', 'pressure', 'pressureFast']) {
+      final selected = {...choice, 'plan': plan};
+      data['daily']['reviewV1'] = {
+        ...selected,
+        'weights': [1, 2],
+        'draws': 999,
+      };
+      expect((await decode())['daily']['reviewV1'], selected);
+    }
     for (final invalid in [
       null,
       'late',
@@ -515,6 +518,20 @@ void main() {
         expect(duplicate['recovered'], 0);
       });
     }
+
+    test('a false rim on the next numbered pick cannot interrupt a group', () {
+      final runtime = engine();
+      final route = List<int>.from(runtime.evaluate(start)['multiPick']);
+      final shot = after(route.take(2).toList());
+      final target = start['cards'][route[2]] as Json;
+      final index = (shot['cards'] as List).indexOf(target);
+      target['blind'] = true;
+      target['rim'] = {'dx': -1, 'count': 3, 'confidence': .9};
+      final result = runtime.evaluate(shot);
+      expect(result['expectedSteps'], 2);
+      expect(result['mappedStacks'], isNot(contains(index)));
+      expectTail(result, shot, route, 2);
+    });
 
     test('several pauses preserve the original numbers up to the last pick',
         () {

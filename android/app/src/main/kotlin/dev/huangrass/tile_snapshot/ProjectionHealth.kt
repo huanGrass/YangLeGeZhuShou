@@ -12,17 +12,18 @@ internal enum class ProjectionProblem(val cause: String, val hint: String) {
 
 /** One retry budget and one deadline across changing off-board frames.
  * A static display may never send a second image. No polling after an alert. */
-internal class ProjectionHealth(
+internal class ProjectionHealth<T : AutoCloseable>(
     private val now: () -> Long,
     private val schedule: (Runnable, Long) -> Unit,
     private val cancel: (Runnable) -> Unit,
     private val interacting: () -> Boolean,
     private val reconnect: () -> Unit,
-    private val report: (ProjectionProblem, Long) -> Unit
+    private val report: (ProjectionProblem, Long, T?) -> Unit
 ) {
     var problem: ProjectionProblem? = null
         private set
     private var reported: ProjectionProblem? = null
+    private var sample: T? = null
     val alerted get() = reported != null
     private var since = 0L
     private var attempted = false
@@ -35,21 +36,35 @@ internal class ProjectionHealth(
         val current = problem
         if (reported == ProjectionProblem.UNKNOWN && current != null &&
             current != ProjectionProblem.UNKNOWN) {
-            reported = current
-            report(current, now() - since)
+            publish(current)
         }
     }
 
-    fun watch(next: ProjectionProblem) {
+    private fun publish(current: ProjectionProblem) {
+        reported = current
+        val frame = sample
+        sample = null
+        frame.use { report(current, now() - since, it) }
+    }
+
+    // Take ownership of one classified frame. A static screen may never send
+    // another. Copy its pixels only if this diagnosis actually fires.
+    fun watch(next: ProjectionProblem, frame: T? = null) {
+        val mask = next == ProjectionProblem.BLANK || next == ProjectionProblem.COVERED ||
+            next == ProjectionProblem.BLURRED
         if (problem == null) {
             since = now()
             if (next != ProjectionProblem.HIDDEN) schedule(retry, 4_000L)
             schedule(alarm, 10_000L)
         } else if (reported == ProjectionProblem.UNKNOWN && next != problem) {
             cancel(clarify)
-            if (next == ProjectionProblem.BLANK || next == ProjectionProblem.COVERED ||
-                next == ProjectionProblem.BLURRED)
-                schedule(clarify, 4_000L)
+            if (mask) schedule(clarify, 4_000L)
+        }
+        sample?.close()
+        val pending = !alerted || (reported == ProjectionProblem.UNKNOWN && mask)
+        sample = if (pending && (next == ProjectionProblem.UNKNOWN || mask)) frame else {
+            frame?.close()
+            null
         }
         problem = next
     }
@@ -76,8 +91,7 @@ internal class ProjectionHealth(
             schedule(alarm, 500L)
         } else {
             cancel(retry)
-            reported = current
-            report(current, elapsed)
+            publish(current)
         }
     }
 
@@ -86,6 +100,8 @@ internal class ProjectionHealth(
         cancel(retry)
         cancel(alarm)
         cancel(clarify)
+        sample?.close()
+        sample = null
         problem = null
         attempted = false
         reported = null

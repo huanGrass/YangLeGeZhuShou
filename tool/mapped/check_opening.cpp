@@ -512,7 +512,9 @@ void pressureCheck() {
         m = jam(e->layout, held, 0, 15);
         auto ordinary = m;
         ordinary[59] = 0;
-        advise(ordinary);
+        const int standard = advise(ordinary);
+        ordinary[60] = 1;
+        check(advise(ordinary) == standard, "compact flag cannot enable a comparison");
         if (held == 4) check(!e->pressure, "no preview allocation on ordinary layouts");
         const auto before = m;
         int pick = advise(m);
@@ -524,6 +526,23 @@ void pressureCheck() {
         check((pick >= 0 && pick < e->layout.n && (m[Engine::header + pick] & 1024)) || pick == MOVE ||
                   pick == UNDO || pick == SHUFFLE,
               "legal recommendation");
+        auto compact = m;
+        compact[60] = 1;
+        const int quick = advise(compact);
+        check(e->pressure->limits.draws == Search::compactLimits.draws &&
+                  e->pressure->limits.batch == Search::compactLimits.batch,
+              "pressureFast uses the compact comparison");
+        check((quick >= 0 && quick < e->layout.n && (m[Engine::header + quick] & 1024)) ||
+                  quick == MOVE || quick == UNDO || quick == SHUFFLE,
+              "legal compact recommendation");
+        ReviewScores report;
+        check(e->recommend(normal.data(), normal.size(), compact.data(), compact.size(), &report) == quick,
+              "compact scores must not affect the choice");
+        auto renamed = jam(e->layout, held, 8, 15);
+        renamed[60] = 1;
+        check(quick == advise(renamed), "compact choice ignores symbol numbering");
+        check(advise(m) == pick && e->pressure->limits.draws > Search::compactLimits.draws,
+              "full comparison restored after compact decision");
         auto clear = view(e->layout, 69, held, 0);
         auto normalClear = clear;
         normalClear[59] = 0;
@@ -541,6 +560,8 @@ void pressureCheck() {
     const int choice = last->recommend(normal.data(), normal.size(), late.data(), late.size());
     check(last->pressure && choice != MOVE, "last transfer compares below 96 cards");
     check(choice == advise(late), "last transfer independent of previous review");
+    late[60] = 1;
+    check(choice == advise(late), "last transfer ignores compact flag");
     // Above 93 remaining cards we also compare two or three tile choices.
     // At 93 and below an uncrowded tray returns to the standard adviser.
     for (int active : {21, 90, 93, 96, 132, 165}) {
@@ -566,8 +587,12 @@ void pressureCheck() {
         auto one = jam(e->layout, 6, 0, bit);
         one[6] = bit == 2 ? MOVE : bit == 4 ? UNDO : SHUFFLE;
         check(advise(one) == one[6], "only remaining item");
+        one[60] = 1;
+        check(advise(one) == one[6], "compact comparison respects the last slot");
         one[4] = 0;
         check(advise(one) == -1, "spent item");
+        one[60] = 0;
+        check(advise(one) == -1, "spent item in full comparison");
     }
     auto full = jam(e->layout, 6, 0, 8);
     check(advise(full) < 0, "no forced miss without revive");

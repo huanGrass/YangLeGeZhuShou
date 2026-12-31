@@ -136,16 +136,16 @@ class FrameIssue {
       'grab' => FrameIssue('游戏窗口没有返回画面', '请检查窗口是否被最小化或停止响应。', code: 'C01'),
       'blank' => FrameIssue('采集画面为空', '游戏窗口返回了黑屏或白屏。',
           code: 'C02', action: '请检查游戏窗口是否正常显示'),
-      'projection' => FrameIssue(
-          '共享画面为空', '如果手机上能看到游戏，请在系统设置中搜索「屏幕共享保护」，检查微信或抖音是否受保护。确认共享整个屏幕后，切回游戏重试。',
+      'projection' => FrameIssue('共享画面为空',
+          '如果手机上能看到游戏，请在系统设置中搜索「屏幕共享保护」，检查微信或抖音是否受保护。确认共享整个屏幕后，切回游戏重试。',
           code: 'C02', action: '若游戏可见，请检查「屏幕共享保护」和共享范围'),
       'noFrame' => FrameIssue('尚未收到共享画面', '请结束其他录屏或投屏，点「重新授权」，选择共享整个屏幕，再切回游戏。',
           code: 'C01', action: '请重新授权共享整个屏幕'),
       'noBoard' => FrameIssue('已收到画面，未识别到牌面',
           '请进入第二关并收起弹窗。若牌面已经可见，请确认共享整个屏幕，检查「屏幕共享保护」和游戏主题，再点悬浮球里的「重新检测」。',
           code: 'C04', action: '已进第二关请检查共享范围、屏幕共享保护和主题'),
-      'hiddenProjection' => FrameIssue('共享内容不可见',
-          '请把游戏切到前台，退出分屏或小窗。内容可见后会自动继续。若共享了其他应用，请重新授权共享整个屏幕。',
+      'hiddenProjection' => FrameIssue(
+          '共享内容不可见', '请把游戏切到前台，退出分屏或小窗。内容可见后会自动继续。若共享了其他应用，请重新授权共享整个屏幕。',
           code: 'C05', action: '请切回游戏，或重新授权共享整个屏幕'),
       'coveredProjection' => FrameIssue('共享画面中部大面积纯色',
           '请先收起弹窗。如果能看到完整牌面，请在系统设置中搜索「屏幕共享保护」，检查微信或抖音是否受保护，再确认共享整个屏幕。受保护的内容可能无法共享。',
@@ -166,9 +166,9 @@ class FrameIssue {
     };
   }
 
-  FrameIssue withPixels(Board board, Uint8List? pixels, {LiveTiming? timing}) {
-    if (board.offBoard ||
-        board.error == 'blank' ||
+  FrameIssue withPixels(Board board, Uint8List? pixels,
+      {LiveTiming? timing, bool sharedScreen = false}) {
+    if ((!sharedScreen && (board.offBoard || board.error == 'blank')) ||
         pixels == null ||
         pixels.isEmpty ||
         board.captureWidth <= 0 ||

@@ -3,7 +3,7 @@
 #include <jni.h>
 
 // Read a projection plane only for the lifetime of the acquired Image.
-// Ignore unrelated screens. Return diagnostics for recognizable game frames.
+// Let the service distinguish projection problems from game recognition errors.
 extern "C" JNIEXPORT jstring JNICALL
 Java_dev_huangrass_tile_1snapshot_LiveService_scan(
     JNIEnv* env, jobject, jobject plane, jint sourceWidth, jint sourceHeight, jint stride,
@@ -17,7 +17,7 @@ Java_dev_huangrass_tile_1snapshot_LiveService_scan(
             sourceWidth, sourceHeight, stride, w, h, packed);
         if (!pixels) return nullptr;
         // A privacy blur can leave a plausible tray or even a few false
-        // faces. Do not score, learn from or export this projection.
+        // faces. Only use this projection for a sharing diagnostic.
         if (tiles::blurredProjection(pixels,w,h))return env->NewStringUTF("blurred");
         std::vector<uint8_t> refs(bytes);
         if (bytes) env->GetByteArrayRegion(bank, 0, bytes, reinterpret_cast<jbyte*>(refs.data()));

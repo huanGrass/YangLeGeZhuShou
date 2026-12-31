@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -21,7 +22,7 @@ void main() {
 
   for (final mapped in [false, true]) {
     test(
-        'no weak-edge inference for ${mapped ? "a real mapped stack" : "an unknown layout"}',
+        'no ordinary exposure inferred for ${mapped ? "a real mapped stack" : "an unknown layout"}',
         () {
       final opening = [
         card(135, 405, 1),
@@ -50,19 +51,89 @@ void main() {
       }
       final initial = engine.evaluate(view(opening, []));
       expect(initial['matched'], mapped);
+      expect(initial.containsKey('mappedStacks'), mapped);
       final saved = engine.read('round-v1.json');
-      final result = engine.evaluate(view(
-          [...opening.skip(2), card(180, 405, 9)..['blind'] = true], [1, 2]));
-      expect(result['outOfSync'], true);
-      expect(result['comparison']['check'], mapped ? 'stackSite' : 'stackNew');
-      expect(result['comparison']['site'], [180, 405]);
-      expect(engine.read('round-v1.json'), saved);
+      for (final tile in [
+        card(180, 405, 9)..['blind'] = true,
+        card(180, 405, 9, depth: 3),
+        if (mapped) card(180, 405, 9),
+      ]) {
+        final result =
+            engine.evaluate(view([...opening.skip(2), tile], [1, 2]));
+        expect(result['outOfSync'], true);
+        expect(result.containsKey('mappedStacks'), false);
+        expect(
+            result['comparison']['check'], mapped ? 'stackSite' : 'stackNew');
+        expect(result['comparison']['site'], [180, 405]);
+        expect(engine.read('round-v1.json'), saved);
+      }
     });
   }
 
-  // Reduced from six paired diagnostic diagrams. Replay the tray prefix
+  for (final nextIsStack in [true, false]) {
+    test(
+        'a measured slide must land on a mapped stack, nextIsStack=$nextIsStack',
+        () {
+      final opening = [
+        card(135, 405, 1, depth: 3),
+        card(405, 405, 2),
+        for (var j = 0; j < 5; j++) card(105 + j * 125, 720, j + 3),
+      ];
+      engine.cloudMaps = {
+        'date': '2026-12-30',
+        'daily': {
+          'mode': 'ordinary',
+          'colors': [],
+          'layout': [
+            for (final (i, c) in opening.indexed)
+              [c['x'] * 8 / 90, c['y'] * 8 / 90, i == 0, []],
+            [
+              12,
+              35,
+              nextIsStack,
+              [0]
+            ],
+            [
+              12,
+              34,
+              nextIsStack,
+              [0, 7]
+            ],
+          ]
+        },
+        'world': {'layout': []}
+      };
+      final first = engine.evaluate(view(opening, []));
+      expect(first['mappedStacks'], [0]);
+      final saved = engine.read('round-v1.json');
+      final result = engine.evaluate(view([
+        ...opening.skip(2),
+        card(135, 394, 1, depth: 2),
+      ], [
+        1,
+        2
+      ]));
+      if (nextIsStack) {
+        expect(result['recovered'], 2);
+        expect(result['mappedStacks'], [5]);
+      } else {
+        expect(result['outOfSync'], true);
+        expect(result['comparison']['check'], 'slide');
+        expect(engine.read('round-v1.json'), saved);
+      }
+    });
+  }
+
+  // Reduced from paired diagnostic diagrams. Replay the tray prefix
   // explicitly so the real session, template and save/restore checks all run.
   const samples = <(String, List<int>, List<int>, List<_Point>, List<_Point>)>[
+    (
+      '68',
+      [1, 2, 3, 14, 14],
+      [1, 2, 3, 4],
+      [(180, 616, 14), (666, 238, 4)],
+      [(612, 184, 1), (720, 292, 6)]
+    ),
     (
       '29',
       [1, 2, 7, 7, 3],
@@ -113,14 +184,14 @@ void main() {
     ),
   ];
   for (final (name, before, after, gone, fresh) in samples) {
-    test('mapped gap with unmeasured stack flag, step $name', () {
+    test('mapped gap with false stack evidence, step $name', () {
       final still = [
-        card(774, 823, 5),
-        for (var i = 0; i < 5; i++) card(130 + i * 135, 355, 8 + i),
+        if (name == '68') card(288, 616, 2) else card(774, 823, 5),
+        for (var i = 0; i < 5; i++) card(105 + i * 120, 355, 8 + i),
       ];
       final prefix = [
         for (var i = 0; i < before.length; i++)
-          card(130 + i * 135, 180, before[i])
+          card(130 + i * 135, 60, before[i])
       ];
       // A complete layout always contains a multiple of three tiles.
       final size = prefix.length + still.length + gone.length + fresh.length;
@@ -158,9 +229,20 @@ void main() {
         expect(result['steps'], i);
       }
       final next = [...still, ...fresh.map(_tile)];
-      final at = before.isEmpty ? 0 : still.length;
+      final at = before.isEmpty || name == '68' ? 0 : still.length;
       next[at] = {...next[at], 'blind': true};
-      if (name == '14') next[at + 1]['blind'] = true;
+      if (name == '68') {
+        // Removing the hay beside the scissors exposes two grey stripes.
+        next[at]['rim'] = {'dx': -1, 'count': 3, 'confidence': .9};
+        next.last['blind'] = true;
+      }
+      if (name == '29' || name == '0a') {
+        next[at]['stack'] = card(0, 0, 1, depth: 3)['stack'];
+      }
+      if (name == '14') {
+        next[at]['rim'] = {'dx': 1, 'count': 3, 'confidence': .95};
+        next[at + 1]['blind'] = true;
+      }
       const file = 'round-v1.json';
       final saved = engine.read(file);
       Map reject(List<Json> cards, List<int> hand) {
@@ -177,18 +259,17 @@ void main() {
       reject(next.sublist(1), after);
       for (final change in [
         {
-          'rim': {'dx': 1, 'count': 3, 'confidence': .95}
+          'stack': {
+            ...card(0, 0, 1, depth: 3)['stack'] as Json,
+            'bolts': [2]
+          }
         },
         {'x': (next[at]['x'] as int) + 10},
         {'marked': true}
       ]) {
         final problem =
             reject([...next]..[at] = {...next[at], ...change}, after);
-        if (change.containsKey('rim')) {
-          expect(problem['check'], before.isEmpty ? 'stackFlag' : 'stackNew');
-          expect(problem['site'], [next[at]['x'], next[at]['y']]);
-        }
-        if (change.containsKey('marked'))
+        if (!change.containsKey('x'))
           expect(problem.containsKey('check'), false);
       }
       final result = engine.evaluate(scan(next, after));
@@ -196,11 +277,15 @@ void main() {
       expect(result['steps'], steps);
       expect(result['recovered'], gone.length);
       expect(result['matched'], true);
+      expect(result['mappedStacks'], isEmpty);
+      final raw = jsonDecode(engine.read(file))['events'].last['cards'];
+      expect(raw[at], next[at]);
       expect(result.containsKey('comparison'), false);
       expect(engine.evaluate(scan(next, after))['recovered'], 0);
       engine.close();
       expect(engine.evaluate(scan(next, after))['steps'], steps);
-      final last = engine.evaluate(scan(next.sublist(1), [...after, 5]));
+      final hand = name == '68' ? [1, 2, 2, 3, 4] : [...after, 5];
+      final last = engine.evaluate(scan(next.sublist(1), hand));
       expect(last['steps'], steps + 1);
     });
   }

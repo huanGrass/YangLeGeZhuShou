@@ -241,7 +241,7 @@ function checkBranches(){
 try {
     checkBranches();
     checkPairs();
-    for(const plan of ['twin','opening','regular','late','pressure','rescue','branches','invalid']){
+    for(const plan of ['twin','opening','regular','late','pressure','pressureFast','rescue','branches','invalid']){
         const session=synthetic(deep,82);
         session.reviewV1={layout:layoutKey(session.round.slots,80),plan};
         assert.equal(ordinaryPlan(session),['opening','regular'].includes(plan)?plan:'twin');

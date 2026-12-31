@@ -11,8 +11,9 @@ plugins {
 fun readProperties(file: File) = Properties().apply {
     file.reader(Charsets.UTF_8).use { load(it) }
 }
-val signingPath = providers.environmentVariable("TILE_SIGNING_PROPERTIES").orNull
-    ?: readProperties(rootProject.file("local.properties")).getProperty("tile.signingProperties")
+// The 1.x key may still be configured on this machine. Never use it for 2.x.
+val signingPath = providers.environmentVariable("TILE2_SIGNING_PROPERTIES").orNull
+    ?: readProperties(rootProject.file("local.properties")).getProperty("tile2.signingProperties")
 val releaseKeys = signingPath?.let { readProperties(rootProject.file(it)) }
 
 android {
@@ -32,7 +33,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.huangrass.yanglegezhushou"
+        applicationId = "dev.huangrass.yanglegezhushou2"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

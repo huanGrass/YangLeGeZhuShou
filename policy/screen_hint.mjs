@@ -165,8 +165,18 @@ export function createRunner(Session) {
         }
         // Keep only the current offer. An unreadable observation cannot
         // overwrite the expected states of the last verified board.
-        if(result && !result.outOfSync)
-            return (game??partial)?.prepareMoves?.(result,!!game && multiStep) ?? result;
+        if(result && !result.outOfSync){
+            const advice=(game??partial)?.prepareMoves?.(result,!!game && multiStep) ?? result;
+            if(!game?.matched)return advice;
+            // Use screenshot indices, not template IDs. Keep raw detections
+            // intact for replay and never reuse these indices on a failed scan.
+            const {view,index}=game.frame;
+            const mappedStacks=index.filter((_,i)=>{
+                const c=view.cards[i];
+                return !c.reserve && !c.parents.length && c.blind;
+            });
+            return {...advice,mappedStacks};
+        }
         return result;
     };
 }

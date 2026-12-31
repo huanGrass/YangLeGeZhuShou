@@ -44,7 +44,7 @@ try {
         "#define FLUTTER_VERSION_PATCH $($Matches[4])"
         "#define FLUTTER_VERSION_BUILD $($Matches[5])"
     )
-    $dest=Join-Path $project "dist/YangLeGeZhuShou-$tag-x64"
+    $dest=Join-Path $project "dist/YangLeGeZhuShou2-$tag-x64"
     if ((Test-Path -LiteralPath $dest) -or (Test-Path -LiteralPath "$dest.zip")) {
         throw 'Release directory or ZIP already exists. Use another tag.'
     }

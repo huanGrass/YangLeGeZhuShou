@@ -26,9 +26,7 @@ import 'window_picker.dart';
 
 void main() => runApp(const TileApp());
 
-Future<Directory> _dataFolder() async => Platform.isAndroid
-    ? Directory((await images.invokeMethod<String>('dataFolder'))!).parent
-    : Directory('${File(Platform.resolvedExecutable).parent.path}/data');
+Future<Directory> _dataFolder() async => (await memoryFolder()).parent;
 
 class TileApp extends StatelessWidget {
   const TileApp({super.key, this.grab, this.save});
@@ -266,8 +264,10 @@ class _ReviewState extends State<ReviewPage> {
       final location = diagnostic
           ? await savePng(await report.encode())
           : await (widget.save ?? saveFailure)(frame!);
-      if (!floating && mounted && location != null)
-        _message('${diagnostic ? "诊断图" : "异常截图"}已保存到$location');
+      if (!floating && mounted && location != null) {
+        final reminder = frame == null ? '' : '，分享前请给个人信息打码';
+        _message('${diagnostic ? "诊断图" : "异常截图"}已保存到$location$reminder');
+      }
       return location != null;
     } catch (_) {
       if (!floating && mounted)
@@ -344,6 +344,7 @@ class _ReviewState extends State<ReviewPage> {
     if (save && !Platform.environment.containsKey('FLUTTER_TEST')) {
       try {
         final file = File('${(await _dataFolder()).path}/multi-step.txt');
+        file.parent.createSync(recursive: true);
         file.writeAsStringSync(_multiStep ? '1' : '0');
       } on Exception {
         if (mounted) _message('多步推荐设置仅在本次运行生效。');
@@ -597,13 +598,23 @@ class _ReviewState extends State<ReviewPage> {
                   final source = b ?? _liveBoard(warning);
                   _issue = FrameIssue.describe(cause!, source).withPixels(
                       source, warning['pixels'] as Uint8List?,
-                      timing: timing);
+                      timing: timing, sharedScreen: true);
                   _notice = '';
                 } else if (cause != null) {
                   _cancelMoveWait();
                   _retirePosition();
-                  final issue = FrameIssue.describe(cause, null);
-                  _issue = timing == null ? issue : issue.withTiming(timing);
+                  var issue = FrameIssue.describe(cause, null);
+                  if (timing != null) issue = issue.withTiming(timing);
+                  final pixels = warning['pixels'];
+                  if (pixels is Uint8List &&
+                      const {'C02', 'C04', 'C06', 'C07'}.contains(issue.code)) {
+                    // This is the shared screen at diagnosis, independent of
+                    // the last board and any later switches between apps.
+                    issue = issue.withPixels(
+                        _liveBoard(warning, projection: true), pixels,
+                        sharedScreen: true);
+                  }
+                  _issue = issue;
                   _notice = '';
                 }
               });
@@ -775,18 +786,21 @@ class _ReviewState extends State<ReviewPage> {
 
   // Keep both dimensions with the exact frame, even if a warning precedes
   // the recognition result or that result cannot be decoded.
-  Board _liveBoard(Map packet, [Map<String, dynamic>? scan]) => Board(
-      scan ??
-          {
-            'w': packet['w'] ?? 0,
-            'h': packet['h'] ?? 0,
-            'error': 'scan',
-            'trayY': 0,
-            'cards': [],
-            'hand': []
-          },
-      captureWidth: packet['captureWidth'],
-      captureHeight: packet['captureHeight']);
+  Board _liveBoard(Map packet,
+          {Map<String, dynamic>? scan, bool projection = false}) =>
+      Board(
+          scan ??
+              {
+                'w': packet['w'] ?? 0,
+                'h': packet['h'] ?? 0,
+                'error': 'scan',
+                'offBoard': projection,
+                'trayY': 0,
+                'cards': [],
+                'hand': []
+              },
+          captureWidth: packet['captureWidth'],
+          captureHeight: packet['captureHeight']);
 
   Future<Uint8List?> _errorPixels(int id) async {
     try {
@@ -825,7 +839,7 @@ class _ReviewState extends State<ReviewPage> {
     Board? b;
     Uint8List? pixels;
     try {
-      b = _liveBoard(packet, jsonDecode(packet['json'] as String));
+      b = _liveBoard(packet, scan: jsonDecode(packet['json'] as String));
       _processingBoard = b;
       FrameIssue? problem;
       Map<String, dynamic>? result;
@@ -862,8 +876,8 @@ class _ReviewState extends State<ReviewPage> {
         if (!_current(version) || pixels == null) return null;
       }
       if (result == null) {
-        return _liveFailure(
-            problem!.withPixels(b, pixels, timing: trace.snapshot()));
+        return _liveFailure(problem!.withPixels(b, pixels,
+            timing: trace.snapshot(), sharedScreen: true));
       }
       _accept((board: b, pixels: pixels),
           liveId: id, timing: pixels != null ? trace.snapshot() : null);
@@ -891,8 +905,9 @@ class _ReviewState extends State<ReviewPage> {
       }
       if (!_current(version) || pixels == null) return null;
       final source = b ?? _liveBoard(packet);
-      return _liveFailure(FrameIssue.describe('scan', source)
-          .withPixels(source, pixels, timing: trace.snapshot()));
+      return _liveFailure(FrameIssue.describe('scan', source).withPixels(
+          source, pixels,
+          timing: trace.snapshot(), sharedScreen: true));
     } finally {
       trace.finish();
       _processingBoard = null;
@@ -902,8 +917,7 @@ class _ReviewState extends State<ReviewPage> {
     }
   }
 
-  // Leaving a board retires the overlay, not the confirmed game or its
-  // checkpoint. No screen outside a game is made available for export.
+  // Leaving a board retires the overlay and its image, keeping the checkpoint.
   void _waitForBoard() {
     _history.waiting();
     _liveTrace = null;
@@ -1195,9 +1209,8 @@ class _ReviewState extends State<ReviewPage> {
         onInspect:
             _report != null || _lastDiagnosis != null ? _showDiagnosis : null,
         onResume: _mobilePaused ? _resumeLive : null,
-        onReauthorize: _sharingIssue && _monitor && !_starting
-            ? _reauthorize
-            : null,
+        onReauthorize:
+            _sharingIssue && _monitor && !_starting ? _reauthorize : null,
         stats: _status,
         cloudStatus: _syncing
             ? '云图同步中'

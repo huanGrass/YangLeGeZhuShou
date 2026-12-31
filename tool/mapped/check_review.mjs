@@ -25,12 +25,14 @@ function session(plan,key=layout){
     return {round:{slots},base:{memory},pitch:80,mappedOrdinary:true,columns:new Map(),
         totals:new Uint8Array(18),faces:new Map(),reviewV1:{plan,layout:key}};
 }
-for(const plan of ['regular','late','pressure','rescue'])assert.equal(ordinaryPlan(session(plan)),plan);
+for(const plan of ['regular','late','pressure','pressureFast','rescue'])assert.equal(ordinaryPlan(session(plan)),plan);
+assert.equal(ordinaryPlan(session('pressureFast','stale')),'regular');
 for(const plan of ['opening','twin','random',null])assert.equal(ordinaryPlan(session(plan)),'regular');
 assert.equal(ordinaryPlan(session('pressure','stale')),'regular');
 const archive=sequence.map(([x,y,k],i)=>[x,y,sequence.length-i,k]);
 const geometry=()=>({slots:structuredClone(slots)});
 assert.equal(describe(archive,geometry).baseline,'regular');
+assert.ok(describe(archive,geometry).plans.includes('pressureFast'));
 {
     const grid=Array.from({length:45},(_,i)=>[8*(i%10),8*Math.floor(i/10),Number(i===3)]);
     const compact={mode:'ordinary',slots:grid,quotas:Array.from({length:15},()=>[3,0])};
@@ -175,9 +177,10 @@ const cards=[{id:1,ready:true,face:2},{id:2,ready:true,face:4}];
 const v={active:102,tray:[1,2,3,4,5],items:{move_out:true,revive:true},cards};
 const used={...v,items:{...v.items,revive:false}};
 const before=structuredClone(used);
-let calls=0,states=[];
+let calls=0,states=[],compact=[];
 globalThis.templatePick=(_,state)=>{
-    calls++;states.push(new Int32Array(state)[59]);return -1;
+    const words=new Int32Array(state);
+    calls++;states.push(words[59]);compact.push(words[60]);return -1;
 };
 try{
     assert.equal(review(cached,v,1),1);
@@ -198,6 +201,15 @@ try{
     assert.equal(review(rescue,last,1),1);
     assert.equal(review(rescue,{...last,active:18},1),1);
     assert.deepEqual(states.slice(5),[0,0,1,1,0]);
+    assert.ok(compact.every(x=>x===0));
+    const fast=session('pressureFast');
+    assert.equal(review(fast,v,1),1);
+    assert.equal(review(fast,used,'move_out'),'move_out');
+    assert.equal(review(fast,{...used,tray:[1,2,2,4]},1),1);
+    assert.equal(review(fast,{...v,active:168},1),1);
+    assert.equal(review(fast,used,1,true),1);
+    assert.deepEqual(states.slice(-5),[1,1,0,0,2]);
+    assert.deepEqual(compact.slice(-5),[1,1,0,0,0]);
     assert.deepEqual(used,before);
 }finally{delete globalThis.templatePick;}
 
@@ -291,6 +303,9 @@ function sample(wins,cost=100){
 const select=options=>chooseReview('regular',{regular:sample([30,30]),...options}).plan;
 assert.equal(select({late:sample([35,40]),pressure:sample([40,42],124)}),'late');
 assert.equal(select({late:sample([35,40]),pressure:sample([40,42],102)}),'pressure');
+assert.equal(select({pressure:sample([40,42],124),pressureFast:sample([35,40],104)}),'pressureFast');
+assert.equal(select({pressure:sample([40,42],105),pressureFast:sample([35,40],102)}),'pressure');
+assert.equal(select({pressure:sample([40,42],124),pressureFast:sample([29,40],104)}),'regular');
 assert.equal(select({late:sample([50,29])}),'regular');
 assert.equal(select({late:sample([30,30])}),'regular');
 assert.equal(select({late:sample([35,35],106)}),'regular');

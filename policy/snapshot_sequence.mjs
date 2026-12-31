@@ -363,11 +363,8 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         reserve=row.map(c=>c.face).sort();
         for(const c of row)remaining.delete(c);
     }
-    const removed=[], weakEdges=[];
-    // An isolated blind flag without a measured rim/path is not evidence
-    // of a slide. Only a full, ordinary template can resolve these flags.
-    const canVerify=t=>game.matched && s.mappedOrdinary && !input.colorFaces?.length && !t.reserve &&
-        !t.rim && !t.stack && !reserve && !input.spent?.length && !game.pendingRepeat;
+    const mapped=game.matched && s.mappedOrdinary;
+    const removed=[], recheck=new Map(), slides=new Map();
     const {v,index}=s.observation;
     let anchors=0, extraProof=!!reserve;
     for(const [i,c] of old.cards.entries()){
@@ -376,26 +373,19 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         if(near.length>1)return reject('overlap',c);
         if(near.length){
             const [t]=near;
-            // The previous view uses the map's stack flag; the new scan is
-            // still raw. A two-tile stack may have no measurable stripes.
-            // Only reconcile an unchanged mapped top with no edge evidence
-            // on either side. The full projection below still has to agree.
+            // The old top has already been projected. Even a measured rim
+            // or path on the raw scan can belong to a covered neighbour.
+            // Require the same mapped slot after verifying the whole move.
             if(!!c.blind!==!!t.blind){
-                if(!game.matched || !s.mappedOrdinary || c.reserve ||
-                   !!c.blind!==game.round.slots[c.slot]?.[2] ||
-                   t.face!==c.face || dist(t,c)>.035 ||
-                   c.rim || c.stack || t.rim || t.stack)return reject('stackFlag',t);
-                if(t.blind){
-                    if(!canVerify(t))return reject('stackFlag',t);
-                    weakEdges.push({tile:t,prior:c.slot});
-                }
+                if(!mapped || c.reserve || t.face!==c.face || dist(t,c)>.035)
+                    return reject('stackFlag',t);
+                recheck.set(t,c.slot);
             }
             remaining.delete(t);
             if(t.face===c.face){
                 if(extended && c.blind && (dist(t,c)>.035 ||
                    c.stack?.remaining!==t.stack?.remaining || c.rim?.count!==t.rim?.count))return null;
-                if(!t.reserve && !(t.blind && !c.blind) &&
-                   (!extended || !c.blind && dist(t,c)<.04))anchors++;
+                if(!t.reserve && (!extended || !c.blind && dist(t,c)<.04))anchors++;
                 continue;
             }
             if(!extended || c.blind || c.reserve || dist(t,c)>=.04)return reject('changed',c);
@@ -413,6 +403,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         if(extended && c.stack){
             const next=[...remaining].filter(t=>measuredStep(c,t,s.pitch));
             if(next.length!==1)return reject('slide',c);
+            slides.set(next[0],c.slot);
             remaining.delete(next[0]);
             extraProof=true;
             continue;
@@ -424,13 +415,11 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
             t.rim.count===c.rim.count-1 && Math.abs(t.y-c.y)<s.pitch*.06 &&
             Math.abs((t.x-c.x)/s.pitch-dx/8)<.04);
         if(shifted.length!==1)return reject('slide',c);
+        slides.set(shifted[0],c.slot);
         remaining.delete(shifted[0]);
     }
     for(const t of remaining){
-        if(t.blind){
-            if(!canVerify(t))return reject('stackNew',t);
-            weakEdges.push({tile:t});
-        }
+        if(t.blind && !mapped)return reject('stackNew',t);
         if(t.reserve || !removed.some(({card:c})=>{
             if(c.blind)return false;
             const dx=Math.abs(c.x-t.x)/s.pitch,dy=Math.abs(c.y-t.y)/s.pitch;
@@ -463,15 +452,25 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         for(const {card} of gap)taken.add(card.slot);
         frame=game.round.project({...input,pitch:s.pitch},taken,expected?.surface);
         if(!frame)return reject('layout');
-        // Require the same ordinary slot, or one exposed by these exact
-        // removals. Never reinterpret a mapped stack or mutate raw readings.
-        for(const {tile,prior} of weakEdges){
-            const c=frame.view.cards[frame.index.indexOf(input.cards.indexOf(tile))];
-            const slot=c && game.round.slots[c.slot];
-            if(!slot || slot[2] || c.parents.length ||
-               Math.max(Math.abs(tile.x-slot[0]),Math.abs(tile.y-slot[1]))>.05*s.pitch ||
-               (prior!=null ? c.slot!==prior :
-                   !removed.some(r=>slot[3].includes(r.card.slot))))return reject('stackSite',tile);
+        // Projection is authoritative in both directions. A real stack
+        // cannot pass as an ordinary exposure even if its stripes vanished.
+        // A measured slide must land on the next layer of that same stack.
+        for(const [i,c] of frame.view.cards.entries()){
+            const tile=input.cards[frame.index[i]];
+            if(c.reserve || c.parents.length)continue;
+            const [x,y,,parents]=game.round.slots[c.slot];
+            const offset=Math.max(Math.abs(tile.x-x),Math.abs(tile.y-y))/s.pitch;
+            if(slides.has(tile)){
+                if(!c.blind || !parents.includes(slides.get(tile)) || offset>.05)
+                    return reject('slide',tile);
+            }else if(remaining.has(tile)){
+                if(c.blind || !removed.some(r=>parents.includes(r.card.slot)))
+                    return reject('stackSite',tile);
+            }else if(recheck.has(tile) && c.slot!==recheck.get(tile)){
+                return reject('stackSite',tile);
+            }
+            if(!!tile.blind!==c.blind && offset>.05)
+                return reject('stackSite',tile);
         }
     }else{
         frame={view:input,index:input.cards.map((_,i)=>i)};

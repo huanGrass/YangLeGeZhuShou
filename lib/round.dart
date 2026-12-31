@@ -131,6 +131,18 @@ class Board {
     }
   }
 
+  // Only a verified template supplies the stack indices for this scan.
+  // An empty list means that no visible top belongs to a stack.
+  bool? _isStack(int i) {
+    final mapped = advice['mappedStacks'];
+    if (mapped is List &&
+        advice['complete'] == true &&
+        advice['outOfSync'] != true) {
+      return mapped.contains(i);
+    }
+    return observed[i]['blind'] as bool?;
+  }
+
   // These indices are on the current screenshot, independent of the score
   // ranking. Reject the entire group if any position cannot be displayed.
   List<int> _checkedPicks(Map<String, dynamic> result) {
@@ -157,7 +169,7 @@ class Board {
       if (i == null || indices.contains(i) || i >= observed.length)
         return const [];
       final c = observed[i];
-      if (c['blind'] == true ||
+      if (_isStack(i) == true ||
           c['reserve'] == true ||
           c['marked'] == true ||
           c['gold'] != null ||
@@ -348,8 +360,8 @@ class Board {
     if (prior.advice['awaitingMove'] == true) return true;
     if (hand.length == prior.hand.length) return false;
     final faces = {
-      for (final c in prior.observed)
-        if (c['blind'] == true &&
+      for (final (i, c) in prior.observed.indexed)
+        if (prior._isStack(i) == true &&
             c['reserve'] != true &&
             (c['parents'] as List).isEmpty)
           c['face'] as int,
@@ -386,8 +398,9 @@ class Board {
         prior.observed.length < prior.tiles.length ||
         observed.length < tiles.length) return false;
     final picked = gone.single;
-    final source = prior.observed[prior.tiles.indexOf(picked)];
-    if (source['blind'] != false ||
+    final index = prior.tiles.indexOf(picked);
+    final source = prior.observed[index];
+    if (prior._isStack(index) != false ||
         source['reserve'] != false ||
         source['gold'] != null ||
         source['face'] != picked.face ||

@@ -11,6 +11,13 @@ import 'round.dart';
 
 export 'live_timing.dart' show PlanStage, PlanProgress;
 
+// Android already scopes filesDir to the application ID. Keep portable
+// settings, map caches and game memory separate from 1.x on Windows too.
+Future<Directory> memoryFolder() async => Directory(Platform.isAndroid
+    ? (await const MethodChannel('dev.huangrass.tiles/images')
+        .invokeMethod<String>('dataFolder'))!
+    : '${File(Platform.resolvedExecutable).parent.path}/data/user-v2/tile_memory');
+
 // A single worker serializes the windows' scores and shared pattern updates.
 // It receives board observations, never the captured pixels.
 class Planner {
@@ -39,10 +46,7 @@ class Planner {
     if (!modules.containsKey('entry.mjs')) throw 'planner';
     String? folder;
     if (!memoryOnly) {
-      folder = Platform.isAndroid
-          ? await const MethodChannel('dev.huangrass.tiles/images')
-              .invokeMethod<String>('dataFolder')
-          : '${File(Platform.resolvedExecutable).parent.path}/data/tile_memory';
+      folder = (await memoryFolder()).path;
     }
     final ready = ReceivePort();
     await Isolate.spawn(_worker, [ready.sendPort, modules, folder]);

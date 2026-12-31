@@ -703,6 +703,15 @@ class _Game {
           available['revive'] == true &&
           (restored is Map ? output['reviveUncertain'] == true : uncertain);
       stock.addAll(available);
+      // This local copy drives the next shuffle check and the stack count.
+      // Keep Board.observed and the engine's checkpoint as raw evidence.
+      if (output['mappedStacks'] case final List stacks) {
+        for (final (i, c) in cards.indexed) {
+          if ((c['parents'] as List).isEmpty && c['reserve'] != true) {
+            c['blind'] = stacks.contains(i);
+          }
+        }
+      }
       previous = input;
       buttons = nextButtons;
       rotating.addAll(colors);

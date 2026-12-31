@@ -305,7 +305,7 @@ export function review(session,v,pick,lastMove=false,report=null){
     const fitted=plan==='twin'||plan==='opening'||plan==='branches';
     // Rescue limits the switch to a proposed item or the last chances
     // after both transfers. Do not run a second solver to find this out.
-    const pressure=plan==='pressure'||(!v.items.revive && (plan==='late'||
+    const pressure=plan==='pressure'||plan==='pressureFast'||(!v.items.revive && (plan==='late'||
         (plan==='rescue' && (typeof pick!=='number'||!v.items.move_out))));
     const interlocked=lastMove||plan==='twin'||(plan==='opening' && active>165)||
         (pressure && needsReview(v,active));
@@ -319,6 +319,8 @@ export function review(session,v,pick,lastMove=false,report=null){
     state[0]=session.mappedColor?1:paid||lightning?2:0;
     state[57]=v.collected??0;
     state[59]=lastMove?2:interlocked?1:branches?.pairedCover?4:branches?3:0;
+    // Keep word 59 unchanged so older reviewers still run the full search.
+    if(plan==='pressureFast' && interlocked && !lastMove)state[60]=1;
     state[1]=active;
     state[3]=Number(!!paid);
     for(let k=0;k<items.length;k++)if(v.items[items[k]])state[4]|=1<<k;

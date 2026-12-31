@@ -29,7 +29,18 @@ struct Search {
         static constexpr int depth = 20, width = 10, branch = 5, lookahead = 10;
         static constexpr float prior = .22f, referenceBonus = .003f, policyWeight = .33f;
     };
-    static constexpr float confidence = 1.46f, priorScale = .33f;
+    static constexpr float priorScale = .33f;
+    // Compact comparisons still include the original proposal and all
+    // eligible rivals. Give each surviving choice the same four draws
+    // before pruning. The limits never depend on the device clock.
+    struct Limits {
+        int depth, width, lookahead;
+        int nodes, draws, batch;
+        float prior, confidence;
+    };
+    static constexpr Limits compactLimits{16, 7, 8, 650, 16, 4, 4.f, 1.10f};
+    static_assert(compactLimits.depth <= Settings::depth);
+    Limits limits{};
     bool urgent = false, itemBranch = false;
 
     Competent player;
@@ -143,7 +154,7 @@ struct Search {
     }
 
     int recommend(const Public& p, int suggested, Solver& fallback, bool lastMove = false,
-                  ReviewScores* report = nullptr) {
+                  ReviewScores* report = nullptr, bool compact = false) {
         agent.verticalAxis = symbols.verticalAxis = PileOpening::verticalAxis(*p.g);
         if (!agent.options(p)) return fallback.decide(p, suggested, report);
         // With only a transfer left, compare tiles even at three slots and
@@ -198,7 +209,7 @@ struct Search {
         if ((p.tray.n < 4 || agent.certain) && count > 2 && predicted == suggested &&
             moves[2].priority < -.006f)
             count = 2;
-        return assess(p, suggested, report);
+        return assess(p, suggested, report, compact && urgent && !lastMove);
     }
     // Share work only within this recommendation, distinguishing
     // different follow-up strategies at an otherwise equal position.
@@ -216,15 +227,15 @@ struct Search {
                     e.a = agent.select(p);
                 else if (mode == Narrow) {
                     auto opt = narrowPlan(p);
-                    opt.width = Settings::width;
-                    opt.steps = std::min(Settings::lookahead, p.active);
+                    opt.width = limits.width;
+                    opt.steps = std::min(limits.lookahead, p.active);
                     e.a = player.review(p, opt);
                 } else {
                     auto opt = base(p);
-                    opt.width = Settings::width;
-                    opt.steps = std::min(Settings::lookahead, p.active);
+                    opt.width = limits.width;
+                    opt.steps = std::min(limits.lookahead, p.active);
                     if (mode == Conservative) {
-                        opt.steps = std::min(Settings::lookahead + 2, p.active);
+                        opt.steps = std::min(limits.lookahead + 2, p.active);
                         opt.transfer = false;
                         opt.debt = -.94f;
                     }
@@ -341,7 +352,7 @@ struct Search {
         auto& p = w.p;
         for (int t = 1;; t++) {
             if (!advance(w, a, pool, weight, correction)) return -.3f;
-            bool last = t == (urgent ? Settings::depth : 16);
+            bool last = t == limits.depth;
             const float take = checkpoint(t);
             const u64 state = positionKey(p);
             // Before the first shuffle, the position also determines
@@ -363,7 +374,7 @@ struct Search {
     }
     // Use fixed work limits. Drop a rival only at a batch boundary
     // using the variance of paired differences, not raw game variance.
-    int assess(const Public& p, int suggested, ReviewScores* report = nullptr) {
+    int assess(const Public& p, int suggested, ReviewScores* report, bool compact) {
         Inventory law;
         if (!law.fit(p, true) || law.left < 1) return suggested;
         Stream rng{0x9e3779b97f4a7c15ull * 87991 + 0x3243f6a8885a308dull * u64(3 + p.tray.n + p.active)};
@@ -376,8 +387,10 @@ struct Search {
         itemBranch = false;
         for (int i = 0; i < count; i++)
             if (moves[i].a < 0) itemBranch = true;
-        const int maxNodes = !urgent ? 770 : itemBranch ? 3650 : 1480;
-        const int maxDraws = !urgent ? 32 : itemBranch ? 80 : 48;
+        limits = compact ? compactLimits
+                         : Limits{urgent ? Settings::depth : 16, Settings::width, Settings::lookahead,
+                                  !urgent ? 770 : itemBranch ? 3650 : 1480,
+                                  !urgent ? 32 : itemBranch ? 80 : 48, 8, 7.f, 1.46f};
         bool done[N]{};
         for (int h = 1;; h++) {
             World root{};
@@ -390,6 +403,9 @@ struct Search {
             // same strategy on both sides of each comparison.
             constexpr Style profiles[4] = {Narrow, Standard, Conservative, Learned};
             Style profile = profiles[h % 4];
+            // continuation() still uses the learned policy for the first
+            // two urgent moves, where a bad probe is hardest to recover.
+            if (profile == Learned && compact) profile = Standard;
             if (!urgent && profile == Learned) profile = Narrow;
             for (int i = 0; i < count; i++)
                 if (!done[i]) {
@@ -406,7 +422,7 @@ struct Search {
                             squares[j][i] = squares[i][j] += d * d;
                         }
                 }
-            if (h % 8) continue;
+            if (h % limits.batch) continue;
             int best = -1;
             float high = -1e9f;
             float est[N];
@@ -414,7 +430,7 @@ struct Search {
                 if (done[i]) {
                     est[i] = std::numeric_limits<float>::quiet_NaN();
                 } else {
-                    float v = total[i] + moves[i].bonus * (7 + priorScale * h);
+                    float v = total[i] + moves[i].bonus * (limits.prior + priorScale * h);
                     est[i] = v;
                     if (v > high) {
                         best = i;
@@ -429,12 +445,12 @@ struct Search {
                         report->set(moves[i].a, 100 * est[i] / h);
                 return moves[best].a;
             };
-            if (budget >= maxNodes || h >= maxDraws) return finish();
+            if (budget >= limits.nodes || h >= limits.draws) return finish();
             for (int i = 0; i < count; i++)
                 if (!done[i] && best != i) {
                     float diff = total[best] - total[i];
                     float var = std::max(0.f, squares[best][i] - diff * diff / h);
-                    if (high - est[i] > confidence * std::sqrt(.012f + var) ||
+                    if (high - est[i] > limits.confidence * std::sqrt(.012f + var) ||
                         (!squares[best][i] && h >= 16)) {
                         done[i] = true;
                         remaining--;

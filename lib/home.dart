@@ -240,8 +240,8 @@ class AssistantHome extends StatelessWidget {
             const SizedBox(height: 5),
             Text(
                 issue.frame == null
-                    ? '没有可导出的游戏画面，诊断图只含文字。'
-                    : '反馈时建议保存诊断图。异常截图只保留原画面。',
+                    ? '没有可导出的画面，诊断图只含文字。'
+                    : '诊断图包含报错时的画面，异常截图只保留原图。分享前请给个人信息打码。',
                 style: const TextStyle(
                     fontSize: 12, height: 1.35, color: Color(0xff77471e))),
           ],

@@ -25,8 +25,8 @@ void main() {
   const win = PackageTarget.windows;
   const arm = PackageTarget.arm64;
   final nextVersion = currentVersion.nextPatch.toString();
-  final next = release(nextVersion, 'TileSnapshot-$nextVersion-x64.zip');
-  final old = release('0.1.6', 'tile-snapshot-v0.1.6-win-x64.zip');
+  final next = release(nextVersion, 'YangLeGeZhuShou2-$nextVersion-x64.zip');
+  final old = release('1.0.17', 'YangLeGeZhuShou-1.0.17-x64.zip');
   group('public release page fallback', () {
     ReleaseResponse reply(int status,
             {String body = '', String? location, bool limited = false}) =>
@@ -47,10 +47,10 @@ void main() {
           expect(uri.toString(), '$releasesUrl/expanded_assets/v$nextVersion');
           final path = '/$repository/releases/download/v$nextVersion';
           return reply(200, body: '''
-<a href="$path/YangLeGeZhuShou-$nextVersion-x64.zip"></a>
-<a href="$path/YangLeGeZhuShou-$nextVersion-android-arm64-v8a.apk"></a>
+<a href="$path/YangLeGeZhuShou2-$nextVersion-x64.zip"></a>
+<a href="$path/YangLeGeZhuShou2-$nextVersion-android-arm64-v8a.apk"></a>
 <a href="https://example.invalid$path/app-x86_64-release.apk"></a>
-<a href="$path/YangLeGeZhuShou-$nextVersion-preview-x64.zip"></a>
+<a href="$path/YangLeGeZhuShou2-$nextVersion-preview-x64.zip"></a>
 ''');
         });
         expect(requests.length, 3);
@@ -103,7 +103,7 @@ void main() {
       PackageTarget.x64: 'android-x86_64.apk',
     };
     for (final entry in suffixes.entries) {
-      final name = 'YangLeGeZhuShou-$nextVersion-${entry.value}';
+      final name = 'YangLeGeZhuShou2-$nextVersion-${entry.value}';
       final data = [release(nextVersion, name)];
       for (final target in PackageTarget.values) {
         final result = selectRelease(data, target, currentVersion);
@@ -137,55 +137,73 @@ void main() {
         .singleWhere((s) => s.startsWith('version:'));
     expect(meta.substring(8).trim().split('+').first, appVersion);
   });
+  test('independent installer names prevent cross-updates on a shared feed',
+      () {
+    for (final target in PackageTarget.values) {
+      final mixed = [
+        release('1.0.17', 'YangLeGeZhuShou-1.0.17-x64.zip'),
+        release('1.0.17', 'YangLeGeZhuShou-1.0.17-android-arm64-v8a.apk'),
+        release('1.0.17', 'YangLeGeZhuShou2-1.0.17-x64.zip'),
+        for (final name in [
+          'YangLeGeZhuShou-$nextVersion-x64.zip',
+          'YangLeGeZhuShou-$nextVersion-android-arm64-v8a.apk',
+          'TileSnapshot-$nextVersion-x64.zip',
+          'app-arm64-v8a-release.apk',
+          'app-x86_64-release.apk',
+        ])
+          release(nextVersion, name),
+      ];
+      expect(selectRelease(mixed, target, currentVersion), isNull);
+    }
+  });
   test(
       'matches the full package for the device and skips drafts, patches and sources',
       () {
     final data = [
       next,
       old,
-      release('1.0.0', 'TileSnapshot-1.0.0-source.zip'),
-      release('1.1.0', 'TileSnapshot-0.2.1-to-1.1.0-x64.zip'),
-      release('1.2.0', 'TileSnapshot-1.2.0-x64.zip', draft: true),
-      release('0.2.2', 'TileSnapshot-0.2.2-android-arm64-v8a.apk'),
-      release('0.2.3', 'TileSnapshot-0.2.3-android-x86_64.apk'),
-      release('0.2.4', 'TileSnapshot-0.2.3-x64.zip'),
-      release('0.2.5', 'TileSnapshot-0.2.5-android-x64.zip'),
-      release('0.3.0/../other', 'TileSnapshot-0.3.0-x64.zip'),
+      release('2.1.0', 'YangLeGeZhuShou2-2.1.0-source.zip'),
+      release('2.1.1', 'YangLeGeZhuShou2-2.2.1-to-2.1.1-x64.zip'),
+      release('2.1.2', 'YangLeGeZhuShou2-2.1.2-x64.zip', draft: true),
+      release('2.2.2', 'YangLeGeZhuShou2-2.2.2-android-arm64-v8a.apk'),
+      release('2.2.3', 'YangLeGeZhuShou2-2.2.3-android-x86_64.apk'),
+      release('2.2.4', 'YangLeGeZhuShou2-2.2.3-x64.zip'),
+      release('2.2.5', 'YangLeGeZhuShou2-2.2.5-android-x64.zip'),
+      release('2.3.0/../other', 'YangLeGeZhuShou2-2.3.0-x64.zip'),
     ];
     expect(selectRelease(data, win, currentVersion)!.tag, 'v$nextVersion');
-    expect(selectRelease(data, arm, currentVersion)!.tag, 'v0.2.2');
+    expect(selectRelease(data, arm, currentVersion)!.tag, 'v2.2.2');
     expect(
-        selectRelease(data, PackageTarget.x64, currentVersion)!.tag, 'v0.2.3');
+        selectRelease(data, PackageTarget.x64, currentVersion)!.tag, 'v2.2.3');
     expect(selectRelease([old], arm, currentVersion), isNull);
-    expect(selectRelease([old], win, currentVersion)!.version < currentVersion,
-        isTrue);
+    expect(selectRelease([old], win, currentVersion), isNull);
     expect(() => selectRelease({'message': 'error'}, win, currentVersion),
         throwsFormatException);
   });
   test('numeric ordering and preview channel', () {
-    final preview = Version.parse('0.2.0-preview.25');
-    final stable = Version.parse('0.2.0');
+    final preview = Version.parse('2.2.0-preview.25');
+    final stable = Version.parse('2.2.0');
     final data = [
       for (final n in [9, 17, 100, 20])
-        release('0.2.0-preview.$n', 'TileSnapshot-0.2.0-preview.$n-x64.zip',
+        release('2.2.0-preview.$n', 'YangLeGeZhuShou2-2.2.0-preview.$n-x64.zip',
             preview: true)
     ];
-    expect(selectRelease(data, win, preview)!.tag, 'v0.2.0-preview.100');
+    expect(selectRelease(data, win, preview)!.tag, 'v2.2.0-preview.100');
     expect(selectRelease(data, win, stable), isNull);
-    data.add(release('0.2.0', 'TileSnapshot-0.2.0-x64.zip'));
+    data.add(release('2.2.0', 'YangLeGeZhuShou2-2.2.0-x64.zip'));
     expect(selectRelease(data, win, preview)!.version, stable);
     expect(selectRelease(data, win, stable)!.version, stable);
   });
-  test('preview 25 finds the correct 0.3.0 package and stable skips previews',
+  test('preview 25 finds the correct 2.3.0 package and stable skips previews',
       () {
-    final preview = Version.parse('0.2.0-preview.25');
-    final stable = Version.parse('0.3.0');
+    final preview = Version.parse('2.2.0-preview.25');
+    final stable = Version.parse('2.3.0');
     const files = {
-      win: 'TileSnapshot-0.3.0-x64.zip',
-      arm: 'TileSnapshot-0.3.0-android-arm64-v8a.apk',
-      PackageTarget.x64: 'TileSnapshot-0.3.0-android-x86_64.apk',
+      win: 'YangLeGeZhuShou2-2.3.0-x64.zip',
+      arm: 'YangLeGeZhuShou2-2.3.0-android-arm64-v8a.apk',
+      PackageTarget.x64: 'YangLeGeZhuShou2-2.3.0-android-x86_64.apk',
     };
-    final row = release('0.3.0', 'TileSnapshot-0.3.0-source.zip');
+    final row = release('2.3.0', 'YangLeGeZhuShou2-2.3.0-source.zip');
     for (final file in files.values) {
       row['assets'].add({'state': 'uploaded', 'name': file});
     }
@@ -193,11 +211,11 @@ void main() {
       final item = selectRelease([row], entry.key, preview)!;
       expect(item.file, entry.value);
       expect(item.version > preview, isTrue);
-      final later = entry.value.replaceFirst('0.3.0', '0.3.1-preview.1');
+      final later = entry.value.replaceFirst('2.3.0', '2.3.1-preview.1');
       final data = [
         row,
-        release('0.3.1-preview.1', later),
-        release('0.3.1', entry.value.replaceFirst('0.3.0', '0.3.1'),
+        release('2.3.1-preview.1', later),
+        release('2.3.1', entry.value.replaceFirst('2.3.0', '2.3.1'),
             preview: true),
       ];
       expect(selectRelease(data, entry.key, stable)!.version, stable);
@@ -255,7 +273,7 @@ void main() {
     await t.tap(find.text('重试'));
     await t.pumpAndSettle();
     expect(badge, isTrue);
-    expect(find.text('TileSnapshot-$nextVersion-x64.zip'), findsOneWidget);
+    expect(find.text('YangLeGeZhuShou2-$nextVersion-x64.zip'), findsOneWidget);
     expect(find.text('若网站打不开，可到QQ 群 729752949 下载'), findsOneWidget);
     expect(page, isNull);
     await t.tap(find.text('前往下载'));
@@ -267,7 +285,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 568);
     addTearDown(t.view.reset);
-    final file = 'YangLeGeZhuShou-$nextVersion-android-arm64-v8a.apk';
+    final file = 'YangLeGeZhuShou2-$nextVersion-android-arm64-v8a.apk';
     await t.pumpWidget(MaterialApp(
         home: Scaffold(
             body: UpdateDialog(
@@ -283,9 +301,9 @@ void main() {
     expect(t.takeException(), isNull);
   });
   testWidgets('only a new matching build offers downloads', (t) async {
-    final current = release(appVersion, 'YangLeGeZhuShou-$appVersion-x64.zip');
+    final current = release(appVersion, 'YangLeGeZhuShou2-$appVersion-x64.zip');
     for (final (platform, build, message) in [
-      (win, old, '无需下载'),
+      (win, old, '没有适合'),
       (arm, old, '没有适合'),
       (win, current, '已是最新版本'),
     ]) {

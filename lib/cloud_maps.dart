@@ -174,6 +174,7 @@ Map<String, dynamic> _validate(Map data, {int? legacyLevel}) {
     'regular',
     'late',
     'pressure',
+    'pressureFast',
     'rescue',
     'twin',
     'opening',

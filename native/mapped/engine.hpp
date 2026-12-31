@@ -219,7 +219,9 @@ struct Engine {
             }
         } else if (compare) {
             if (!pressure) pressure.reset(new (std::nothrow) interlocked::Search());
-            a = pressure ? pressure->recommend(p, state[6], solver, lastMove, report)
+            // Word 60 only limits work inside an already eligible comparison.
+            const bool compact = paired && state[60] == 1;
+            a = pressure ? pressure->recommend(p, state[6], solver, lastMove, report, compact)
                          : solver.decide(p, state[6], report);
         } else {
             a = solver.decide(p, state[6], report);

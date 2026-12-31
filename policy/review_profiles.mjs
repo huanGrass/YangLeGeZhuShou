@@ -1,6 +1,6 @@
 // The first plan in each list is the structural default. The calibrator
 // may only compare plans that the application can run on this layout.
-export const ordinaryPlans=Object.freeze(['regular','rescue','late','pressure']);
+export const ordinaryPlans=Object.freeze(['regular','rescue','late','pressure','pressureFast']);
 export const twinPlans=Object.freeze(['twin','opening','regular']);
 export const branchPlans=Object.freeze(['branches',...ordinaryPlans]);
 

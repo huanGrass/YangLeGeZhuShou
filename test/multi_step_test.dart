@@ -518,6 +518,23 @@ void main() {
     expect(mobileHints(b, 1)['marks'].single[3], '首选');
   });
 
+  test('numbered picks use projected stack positions on a verified map', () {
+    final b = frame();
+    b.observed[5]['blind'] = true;
+    b.apply({
+      ...advice,
+      'mappedStacks': [8]
+    });
+    expect(b.numbered, order);
+    expect(b.observed[5]['blind'], true);
+    b.observed[5]['blind'] = false;
+    b.apply({
+      ...advice,
+      'mappedStacks': [5]
+    });
+    expect(b.numbered, isEmpty);
+  });
+
   test('a stale or unsafe group cannot leave stray labels', () {
     final b = frame();
     for (final change in <Map<String, dynamic>>[
