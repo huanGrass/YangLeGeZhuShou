@@ -54,6 +54,36 @@ void layout(Layout& g, int size) {
     g.init();
 }
 
+void checkColorPool(int groups) {
+    auto g = std::make_unique<Layout>();
+    layout(*g, 45 + 3 * groups);
+    Public p{};
+    p.g = g.get();
+    p.mode = Color;
+    p.active = g->n;
+    for (int i = 0; i < g->n; ++i) p.live.set(i);
+    // Slot 0 was picked and undone. Its face is frozen. Slot 1 is
+    // still rotating, and a third symbol was visible before a redraw.
+    for (int i = 1; i < 3 * groups; ++i) p.color.set(i);
+    p.colors[1] = 1;
+    p.shown = 1u << 3;
+    p.known.set(0);
+    p.known.set(1);
+    p.face[0] = 1;
+    p.face[1] = 2;
+    Inventory law;
+    check(law.fit(p, true) && law.mystery == groups - 3, "unknown rotating symbols");
+    Stream stream{182509};
+    Pattern pattern;
+    Pool bag{}, roll{};
+    check(law.draw(stream, bag, roll, pattern) && bag.n == 45 && roll.n == 3 * groups - 2,
+          "incorrect pool split after undo");
+    for (int f = 1; f <= groups; ++f) p.shown |= 1u << f;
+    check(law.fit(p, false) && law.left == 45, "known rotating symbols");
+    p.color.clear(1);
+    check(!law.fit(p, true), "incomplete rotating triple");
+}
+
 Public position(const Layout& g, Stream& stream, int load, int depth) {
     Public p{};
     p.g = &g;
@@ -81,6 +111,7 @@ Public position(const Layout& g, Stream& stream, int load, int depth) {
 } // namespace
 
 int main() {
+    for (int groups : {7, 8}) checkColorPool(groups);
     Stream random{7749923};
     ChainSearch solver;
     int verified = 0, skipped = 0, reached = 0;

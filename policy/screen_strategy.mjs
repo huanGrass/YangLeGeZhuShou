@@ -193,7 +193,7 @@ class PlaySession extends ManualSession {
     }
     get mappedColor(){
         return this.mode==='color' && this.complete && !!this.round.slots &&
-            this.world?.colors.known.size===24;
+            this.world?.colors.complete===true;
     }
     get mayChangeColor(){
         return this.mode==='color' || (this.rules==='auto' && !this.detected);

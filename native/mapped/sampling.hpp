@@ -140,8 +140,11 @@ struct Inventory {
         bool separateGold = p.mode == Lightning && separate;
         separate &= p.mode == Color;
         if (p.mode == Color) {
-            int kinds = 0, slots = 0;
+            // A picked color stays frozen even after undo. The live mask
+            // and the taken counts partition the original rotating pool.
+            int colorTotal = p.color.count(), kinds = 0, slots = 0;
             for (int f = 1; f < K; f++) {
+                colorTotal += p.colors[f];
                 if (marked[f] || p.colors[f] || ((p.shown >> f) & 1)) {
                     rotating[f] = 3 - p.colors[f] - marked[f];
                     if (rotating[f] < 0) return false;
@@ -150,17 +153,19 @@ struct Inventory {
                 } else if (f <= 16)
                     choices[nchoices++] = f;
             }
+            if (!colorTotal || colorTotal > 24 || colorTotal % 3 || kinds > colorTotal / 3)
+                return false;
             if (separate) {
-                mystery = 8 - kinds;
-                if (mystery < 0 || mystery > nchoices || p.color.count() != slots + 3 * mystery)
+                mystery = colorTotal / 3 - kinds;
+                if (mystery > nchoices || p.color.count() != slots + 3 * mystery)
                     return false;
                 for (int f = 1; f < K; f++) {
                     left -= rotating[f];
                     known[f] -= marked[f] + p.colors[f];
                 }
                 left -= 3 * mystery;
-                total = p.g->n - 24;
-            } else if (kinds == 8) {
+                total = p.g->n - colorTotal;
+            } else if (kinds == colorTotal / 3) {
                 for (int f = 1; f < K; f++) {
                     known[f] += rotating[f];
                     left -= rotating[f];

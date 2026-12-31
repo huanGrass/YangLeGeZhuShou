@@ -1883,7 +1883,7 @@ globalThis.advise=message=>{
   }, skip: skip);
 
   test(
-      'matched review updates faces and remembers rotating kinds after a clear',
+      'matched review remembers rotating kinds on 21 and 24 position maps',
       () {
     final runtime = PolicyRuntime({
       ...sources,
@@ -1893,9 +1893,10 @@ import {TemplateRound} from './screen_template.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {review} from './template_review.mjs';
 const native=globalThis.templatePick;
-globalThis.advise=()=>{
+globalThis.advise=message=>{
+    const {groups,cloud}=JSON.parse(message);
     const layout=[];
-    for(const width of [15,8]){
+    for(const width of [15,groups]){
         const start=layout.length;
         for(let i=0;i<3*width;i++){
             const above=[];
@@ -1904,17 +1905,19 @@ globalThis.advise=()=>{
         }
     }
     const round=new TemplateRound(layout,80);
-    const colors=Array.from({length:24},(_,i)=>45+i);
-    const history={round,original:{world:{colors},cloud:{mode:'color'}}};
+    const colors=Array.from({length:3*groups},(_,i)=>45+i);
+    const history={round,original:{world:{colors},cloud:cloud?{mode:'color'}:null}};
     const tile=(slot,face)=>({slot,x:layout[slot][0],y:layout[slot][1],
         face,parents:[],marked:slot>=45,blind:false,reserve:false});
     const cards=Array.from({length:15},(_,i)=>tile(i,i<3?1:i-1));
-    cards.push(...[16,1,2,3,4,5,6,7].map((f,i)=>tile(45+i,f)));
+    cards.push(...[16,1,2,3,4,5,6,7].slice(0,groups).map((f,i)=>tile(45+i,f)));
     const view={cards,tray:[],pitch:80,items:{move_out:1,revive:1}};
     const s=new PlayHint(view,history).session;
     s.rules='color';
     s.world=new WorldPlan(view,history,round);
     s.world.colors.setFaces([]);
+    if(!cloud)return JSON.stringify({mapped:s.mappedColor});
+    if(s.world.colors.remaining!==3*groups)throw Error('wrong color inventory');
     for(let i=0;i<3;i++){
         s.observe(view);
         s.commit({index:i,value:cards[i]});
@@ -1927,9 +1930,9 @@ globalThis.advise=()=>{
     let result;
     globalThis.templatePick=(map,state)=>{
         const a=new Int32Array(state);
-        const faces=a.slice(64,64+69).map(x=>x&31);
+        const faces=a.slice(64,64+layout.length).map(x=>x&31);
         result=[a[0],a[1],a[19],!!(a[58]&(1<<16)),faces[45],
-            faces.includes(16),faces.slice(53).some(Boolean),native(map,state)>=0];
+            faces.includes(16),faces.slice(45+groups).some(Boolean),native(map,state)>=0];
         return -1;
     };
     review(s,v,v.cards[0].id);
@@ -1938,8 +1941,12 @@ globalThis.advise=()=>{
 '''
     }, null);
     addTearDown(runtime.close);
-    expect(runtime.evaluate({})['result'],
-        [1, 66, 3, true, 1, false, false, true]);
+    for (final groups in [7, 8]) {
+      expect(runtime.evaluate({'groups': groups, 'cloud': true})['result'],
+          [1, 42 + 3 * groups, 3, true, 1, false, false, true]);
+      expect(runtime.evaluate({'groups': groups, 'cloud': false})['mapped'],
+          groups == 8);
+    }
   }, skip: skip);
 
   test('matched review starts on the full opening of a large daily board', () {

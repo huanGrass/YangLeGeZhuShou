@@ -28,8 +28,8 @@ async function main(){
     }});
     const {maps,out,world,addon,policy}=values;
     if(values.snapshot!==undefined)check(['first','repeat','single','multi'].includes(values.snapshot) &&
-        !values.frames && !values.review && (!world || ['first','repeat'].includes(values.snapshot)),
-        '--snapshot first|repeat|single|multi excludes --frames and --review, --world supports first and repeat');
+        !values.frames && !values.review && !(world && values.snapshot==='multi'),
+        '--snapshot first|repeat|single|multi excludes --frames and --review, multi requires ordinary maps');
     if(values.auto)check(values.snapshot,'--auto requires --snapshot');
     if(values.items!==undefined){
         const keys=values.items==='none'?[]:values.items.split(',');
@@ -54,6 +54,8 @@ async function main(){
     const keys=values.keys.split(','),catalog=json(maps);
     check(keys.length===new Set(keys).size&&keys.every(key=>
         (world?/^[cg]\d+$/ : /^\d+$/).test(key)&&catalog[key]),'Unknown or duplicate layout');
+    if(world && values.snapshot==='single')check(keys.every(key=>key.startsWith('c')),
+        '--world --snapshot single requires color maps');
     const [count,seed,jobs]=[values.count,values.seed,values.jobs].map(Number);
     check([count,jobs,seed].every(Number.isSafeInteger)&&count>0&&count<=0xffffffff&&
         jobs>0&&jobs<=64&&seed>=0,
@@ -128,7 +130,12 @@ function special(game,rules,key,fixture){
     const {slots,base,free}=fixture;
     const g=geometry(slots),rotating=key.startsWith('c');
     const colors=rotating?base.flatMap((f,i)=>f?[i]:[]):[];
-    check(!rotating||colors.length===24,'Incomplete color layout');
+    if(rotating){
+        const pool=base.filter(Boolean);
+        check(pool.length>0 && pool.length<=24 && pool.every(f=>
+            Number.isInteger(f) && f>=1 && f<=16 && pool.filter(x=>x===f).length===3),
+            'Expected one triple per rotating symbol');
+    }
     check(slots.length===base.length&&base.filter(f=>!f).length===free.length,'Invalid deal');
     // GoldBoard pays at ten. Mirror the public aggregate from the cloud map.
     const lightningAllowance=rotating?undefined:base.concat(free).filter(f=>f===17).length-10;
@@ -250,13 +257,13 @@ async function simulate(){
             const sim=layout.deal(id);
             if(snapshot){
                 checked=changed=0;
-                const kind=Number(key)>=100000?'world':'daily';
+                const kind=world||Number(key)>=100000?'world':'daily';
                 const previous=rows?.[j%rows.length];
                 // The simulator seeds its deal stream with a 32-bit word.
                 if(previous)check((previous.id>>>0)!==(id>>>0),'Need a separate first deal with saved history');
                 const at=limits?.[j%limits.length];
                 const result=snapshots(decide,sim,template,{
-                    kind,snapshot,measure,previous,at,rules:mode,auto:workerData.auto
+                    kind,snapshot,measure,previous,at,rules:mode,colors,auto:workerData.auto
                 });
                 if(unmapped)check(!checked,'Unexpected full-map review');
                 parentPort.postMessage({key,round:j,result:{id,...result,checked,changed}});

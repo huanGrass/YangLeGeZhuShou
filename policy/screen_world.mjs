@@ -9,7 +9,7 @@ export class WorldPlan {
         this.history=history;
         this.round=round;
         const prior=history?.original?.world;
-        this.colors=new ColorPlan(prior?.colors);
+        this.colors=new ColorPlan(prior?.colors,history?.original?.cloud?.mode==='color');
         this.stacks=prior?.stacks;
         this.runs=prior?.runs;
         this.limits=new Map(prior?.limits);

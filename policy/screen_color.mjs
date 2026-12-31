@@ -2,6 +2,7 @@
 // surviving occurrence after a triple is the fallback for missing frames.
 // Deal-specific faces and remaining quotas never go into history.
 const standard=[1,2,3,4,5,6,7,8];
+const maxColors=3*standard.length;
 const slot=c=>c.id-1;
 
 function hit(n,copies,draws) {
@@ -30,10 +31,14 @@ function clears(faces,n,draws,bag,fixed) {
 }
 
 export class ColorPlan {
-    constructor(known=[]) {
+    constructor(known=[],fromCloud=false) {
         this.known=new Set(known);
         this.fixed=new Set();
-        this.remaining=24;
+        // Only a matched cloud layout certifies a shorter list. A local
+        // record of 21 positions may still be missing the last triple.
+        const n=this.known.size;
+        this.total=fromCloud && n>0 && n<=maxColors && n%3===0 ? n : maxColors;
+        this.remaining=this.total;
         this.shown=0;
         this.taken=new Uint8Array(18);
         this.markedFaces=new Set();
@@ -41,7 +46,10 @@ export class ColorPlan {
         this.visible=new Map();
         this.previous=null;
     }
-    setFaces(faces=standard){
+    get complete(){
+        return this.known.size===this.total;
+    }
+    setFaces(faces=this.total===maxColors ? standard : []){
         // The still-image reader numbers symbols in order of discovery.
         // The fixed library uses the canonical order instead.
         this.faces=new Set(faces.filter(f=>Number.isInteger(f) && f>0 && f<=16));
@@ -68,7 +76,7 @@ export class ColorPlan {
                 counts[face]++;
                 // A redraw can hide every copy of a previously observed
                 // symbol. Remember its membership, never its old position.
-                if(this.known.size===24 && face<=16)this.shown|=1<<face;
+                if(this.complete && face<=16)this.shown|=1<<face;
             }
             if(c.ready && raw.cards[index[i]].marked===true && face<=16 && !this.fixed.has(key))
                 marked.add(key);
@@ -76,7 +84,7 @@ export class ColorPlan {
         for(const key of marked){
             const face=visible.get(key);
             if(!this.known.has(key)){
-                if(this.known.size>=24 || counts[face]>=3)continue;
+                if(this.known.size>=this.total || counts[face]>=3)continue;
                 this.known.add(key);
                 counts[face]++;
             }
@@ -90,7 +98,7 @@ export class ColorPlan {
                 const old=this.previous.get(key);
                 if(!old || old===face || !this.canChange(old,face) || this.fixed.has(key))continue;
                 if(this.known.has(key)){changed=true;continue;}
-                if(this.known.size<24 && counts[face]<3){
+                if(this.known.size<this.total && counts[face]<3){
                     this.known.add(key);
                     counts[face]++;
                     changed=true;
@@ -124,7 +132,7 @@ export class ColorPlan {
     // partners. Subtract every frozen copy, including returns and reserve
     // tiles, before counting distinct regular symbols.
     rotatingPriority(v,cleared){
-        if(this.known.size!==24 || this.remaining<=3)return null;
+        if(!this.complete || this.remaining<=3)return null;
         const regular=new Int16Array(cleared);
         const held=new Uint8Array(18),ready=new Uint8Array(18);
         for(const f of v.tray){regular[f]++;held[f]++;}
@@ -152,7 +160,7 @@ export class ColorPlan {
     }
     adjust(v,depth){
         const n=this.remaining;
-        if(n<2 || !this.faces.size || this.faces.size>8)return depth;
+        if(n<2 || !this.faces.size || this.faces.size>this.total/3)return depth;
         const left=new Uint8Array(18),held=new Uint8Array(18);
         const fixed=new Uint8Array(18),showing=new Uint8Array(18);
         for(const f of this.faces)left[f]=Math.max(0,3-this.taken[f]);

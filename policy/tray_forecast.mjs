@@ -49,7 +49,7 @@ function position(view, memory) {
 // A rotating slot draws from a different pool until picked. Split the
 // inventory only when the full set of symbols and positions was observed.
 function colorPools(p, colors) {
-    if (!colors || colors.known.size !== 24 || colors.faces.size !== 8) return null;
+    if (!colors?.complete || colors.faces.size * 3 !== colors.total) return null;
     const rotating = new Int16Array(18);
     for (const f of colors.faces) rotating[f] = 3 - colors.taken[f];
     const slots = new Set();

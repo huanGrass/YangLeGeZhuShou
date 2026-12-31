@@ -25,11 +25,12 @@ function storage(modules,cloud,files){
     };
 }
 
-export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at,rules,auto}){
+export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at,rules,colors=[],auto}){
     const matched=snapshot==='single'||snapshot==='multi',multiStep=snapshot==='multi';
     const layout=template.map(([x,y,blind,ps])=>[x/10,y/10,blind,ps]);
     const empty={mode:'ordinary',layout:[],colors:[]};
-    const cloud=matched?{date:'2000-01-01',daily:empty,world:empty,[kind]:{...empty,layout}}:null;
+    const cloud=matched?{date:'2000-01-01',daily:empty,world:empty,[kind]:{mode:rules,colors,layout}}:null;
+    const seenFaces=new Set();
     const modules=globalThis.host;
     const files=new Map(),result={tape:[],prompts:0,groups:0};
     if(previous){
@@ -50,9 +51,13 @@ export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at
             assert(result.tape.length<template.length+20);
             const raw=sim.observe();
             const input=structuredClone(raw);
-            for(const card of input.cards)delete card.slot;
+            for(const card of input.cards){
+                delete card.slot;
+                if(matched && card.marked)seenFaces.add(card.face);
+            }
             input.items=Object.fromEntries(Object.entries(input.items).map(([key,v])=>[key,!!v]));
-            Object.assign(input,{rules:auto?'auto':rules,multiStep,colorFaces:[],spent,undoFace:sim.undoFace});
+            Object.assign(input,{rules:auto?'auto':rules,multiStep,colorFaces:[...seenFaces].sort((a,b)=>a-b),
+                spent,undoFace:sim.undoFace});
             const start=measure?performance.now():0;
             const hint=decide(input);
             if(measure)result.times.push(Math.round((performance.now()-start)*1000));
@@ -70,6 +75,10 @@ export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at
             }
             assert(!hint.issue && hint.learning && !!hint.complete===matched);
             assert.equal(hint.cloudMap?.kind,matched?kind:undefined);
+            if(matched && rules==='color'){
+                assert.equal(hint.profile,'color');
+                assert.equal(hint.colorKnown,colors.length);
+            }
             assert.equal(hint.cleared,template.length-sim.left);
             if(auto){
                 assert(hint.profile===rules || hint.profile==='ordinary');
