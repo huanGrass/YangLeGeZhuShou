@@ -1,20 +1,22 @@
 #pragma once
 #include "interlocked.hpp"
+#include "tray_search.hpp"
 #include <memory>
 #include <new>
 
 namespace tiles::mapped {
-// Integers are supplied by the public view adapter. No game files, board
-// identifiers, unobserved faces, or future actions enter this interface.
+// The view adapter supplies geometry, optional layout constraints and
+// observations. No deal identifiers or random draws enter this interface.
 struct Engine {
     static constexpr size_t header = 64;
-    static constexpr size_t maxWords = 1 + 4 * S + S * (S - 1) / 2;
+    static constexpr size_t maxWords = 1 + 4 * S + S * (S - 1) / 2 + 3 + 2 * 16 + S;
     Layout layout;
     std::vector<int32_t> signature;
     Solver solver;
     // Keep the additional workspace per advisor, allocating it only
     // for layouts that actually need the extra comparisons.
     std::unique_ptr<interlocked::Search> pressure;
+    std::unique_ptr<alternatives::Review> alternativesReview;
 
     bool prepare(const int32_t* map, size_t n) {
         if (!map || n < 5 || n > maxWords || map[0] > S || map[0] < 6) return false;
@@ -40,8 +42,9 @@ struct Engine {
                 slot.blockers.set(parent);
             }
         }
-        if (j != n) return false;
+        if (j != n && !layout.supply.read(map + j, n - j, layout.n)) return false;
         layout.init();
+        alternativesReview.reset();
         signature.assign(map, map + n);
         return true;
     }
@@ -54,6 +57,7 @@ struct Engine {
         p.active = m[1];
         p.collected = m[3] ? 10 : m[57];
         if (p.collected < 0 || p.collected > 10 || (p.mode != Lightning && p.collected != 0)) return false;
+        if (p.early() && m[61] >= 0 && m[61] <= layout.supply.gold - p.collected) p.expired = m[61];
         if (p.mode < Ordinary || p.mode > Lightning || p.paid() != (m[3] != 0)) return false;
         if (p.active > layout.n || p.active <= 0 || p.active % 3 || m[5] < 0 || m[5] >= 7) return false;
         p.items = {!!(m[4] & 1), !!(m[4] & 2), !!(m[4] & 4), !!(m[4] & 8)};
@@ -190,19 +194,28 @@ struct Engine {
         if (!decode(state, count, p)) return -1;
         // Word 59 selects regular (0), paired piles (1), a separate
         // last-transfer review (2), a dominant pile (3) or four towers
-        // sharing their top cards in two pairs (4).
+        // sharing their top cards in two pairs (4). A separate pass (5)
+        // compares ways out of a crowded tray.
         const bool paired = state[59] == 1;
         const bool lastMove = state[59] == 2;
+        const bool crowded = state[59] == 5;
         const bool pairedCover = state[59] == 4;
         const bool branches = (state[59] == 3 || pairedCover) && state[6] >= 0;
         if (lastMove && !interlocked::Search::lastMoveApplies(p)) return -1;
-        const bool compare = lastMove || interlocked::Search::applies(p, paired);
+        if (crowded && !alternatives::Review::applies(p)) return -1;
+        const bool compare = crowded || lastMove || interlocked::Search::applies(p, paired);
         auto canUse = [&](int a) { return Solver::legalItem(p, a, compare); };
         if (!canUse(state[6]) && !selectable(p, state[6])) return -1;
         relabel(p);
         int a;
         PileOpening::Branches groups;
-        if (PileOpening::applies(p, paired, branches) &&
+        if (crowded) {
+            if (!alternativesReview)
+                alternativesReview.reset(new (std::nothrow) alternatives::Review(layout));
+            if (!alternativesReview) return -1;
+            // Word 62 selects the tray comparison for this pile structure.
+            a = alternativesReview->recommend(p, state[6], state[62] == 1, state[62] == 2);
+        } else if (PileOpening::applies(p, paired, branches) &&
             (!branches || groups.read(layout, state + header, pairedCover))) {
             auto options = base(p);
             if (branches) options.branches = &groups;

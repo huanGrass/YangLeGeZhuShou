@@ -294,13 +294,9 @@ export class HintSession {
         return frame;
     }
 
-    // After a confirmed payout an unmeasured stack may skip one site.
-    // Require a straight run of confirmed picks, a stationary background
-    // and the exact two-step displacement already checked by mappedStack.
-    paidStackJump(input,from,to) {
-        const {goldMap:map,remaining,pitch}=this.session;
-        if(!map?.after || map.startedComplete || !remaining.path || !this.history?.file ||
-           this.frame.reading || this.frame.passive || input.pendingShuffle || input.returned ||
+    stationaryBackground(input,from,to) {
+        const {pitch}=this.session;
+        if(this.frame.reading || this.frame.passive || input.pendingShuffle || input.returned ||
            input.reviveUncertain || input.confirmPick!=null || input.colorFaces?.length ||
            !Number.isFinite(input.pitch) || Math.abs(input.pitch-pitch)>.02*pitch ||
            !from.face || from.marked || to.marked || from.gold || to.gold)return false;
@@ -319,8 +315,17 @@ export class HintSession {
             rest.delete(peers[0]);
             if(!c.blind && !c.reserve)anchors++;
         }
-        if(rest.size || anchors<2)return false;
+        return rest.size===0 && anchors>=2;
+    }
 
+    // After a confirmed payout an unmeasured stack may skip one site.
+    // Require a straight run of confirmed picks, a stationary background
+    // and the exact two-step displacement already checked by mappedStack.
+    paidStackJump(input,from,to) {
+        const {goldMap:map,remaining,pitch}=this.session;
+        if(!map?.after || map.startedComplete || !remaining.path || !this.history?.file ||
+           !this.stationaryBackground(input,from,to))return false;
+        const at=(a,x,y)=>Math.max(Math.abs(a.x-x),Math.abs(a.y-y))<.025*pitch;
         // Use observed picks only. A predicted path or the previous hint
         // cannot establish the axis, its direction or the skipped layer.
         const u=Math.round((to.x-from.x)*4/pitch), v=Math.round((to.y-from.y)*4/pitch);
@@ -352,6 +357,12 @@ export class HintSession {
         const still=shift==='still' && Math.max(Math.abs(dx),Math.abs(dy))<.025;
         const jump=shift==='moving' && Math.abs(Math.max(Math.abs(dx),Math.abs(dy))-.25)<.025 &&
             Math.min(Math.abs(dx),Math.abs(dy))<.025;
+        if(!this.matched && this.paid && shift==='moving' &&
+           Math.abs(Math.abs(dx)-.125)<.025 && Math.abs(Math.abs(dy)-.125)<.025){
+            const r=this.session.remaining;
+            return r?.template && this.stationaryBackground(input,card,n) &&
+                r.blindTurn(this.session,card,n) ? frame : null;
+        }
         if(!still && !jump)return null;
         if(this.matched){
             const a=this.round.slots[card.slot], b=this.round.slots[n.slot];
@@ -601,7 +612,7 @@ export class HintSession {
         }
         this.possibleMoveOut=!!change.possibleMoveOut ||
             !!(sameTransfer && !card && !input.spent?.length && input.items.move_out && !input.items.revive);
-        const undo=item==='undo' ? s.lastPick.card : null;
+        const undo=item==='undo' && !change.undoUnplaced ? s.lastPick.card : null;
         if(item==='move_out' || item==='revive'){
             this.buriedRow=tops(previous).filter(c=>c.reserve);
         }else if(item==='undo' && undo?.reserve){
@@ -637,7 +648,25 @@ export class HintSession {
                     Math.max(Math.abs(p.x-c.x),Math.abs(p.y-c.y))<.075*s.pitch));
             if(added.length)this.stackSites=known.concat(added.map(({x,y})=>({x,y})));
         }
-        if(gap){
+        if(card || item || gap)this.unplaced=null;
+        if(change.faceOnly || change.undoUnplaced){
+            // After a verified payout a pick can have a unique observable
+            // effect but no unique coordinate. Update only that effect.
+            // No previous slot is usable for an undo recommendation.
+            if(change.faceOnly){
+                this.unplaced=previous;
+                if(previous.tray.filter(f=>f===change.faceOnly).length===2){
+                    s.cleared+=3;
+                    s.totals[change.faceOnly]+=3;
+                }
+                this.steps++;
+            }else this.steps--;
+            this.beforePick=this.picked=this.earlierPick=null;
+            s.lastUndo=null;
+            s.remaining.previous=null;
+            s.remaining.pickedSlot=undefined;
+            s.resume(null,false);
+        }else if(gap){
             s.commitGroup(gap,item,hand,change.transferAt);
             this.steps+=gap.length;
             this.beforePick=this.picked=null;

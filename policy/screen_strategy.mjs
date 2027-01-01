@@ -1,19 +1,21 @@
 import {assessLayers,rewardLayers} from './screen_layers.mjs';
 import {GoldMemory, hasLightningEdge} from './screen_gold_memory.mjs';
+import {templateSupply} from './cloud_map.mjs';
 // Score an observed board using its confirmed history and remaining items.
 import {createRunner} from './screen_hint.mjs';
 import {HintSession,ManualSession} from './screen_hint_session.mjs';
 import {undoSingle} from './supply_undo_single.mjs';
-import {supplyGoldForShape} from './screen_gold.mjs';
+import {retainedReserves,supplyGoldForShape} from './screen_gold.mjs';
 import {protect} from './tray_routes.mjs';
 import {forecastExit,probeAtFour,verifyProbe} from './tray_forecast.mjs';
 import {compareExits} from './supply_escape.mjs';
-import {preferVisibleMatch,rememberColumns,review,reviewLastMove} from './template_review.mjs';
+import {preferVisibleMatch,rememberColumns,review,reviewLastMove,reviewTray} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap,visiblePicks} from './snapshot_sequence.mjs';
 import {expectedMoves,matchExpected,remainingMoves} from './expected_moves.mjs';
-import {repeatCandidates,singleBoardSource,followRepeat,comparePicks,recoverPlainPick} from './pick_recovery.mjs';
+import {repeatCandidates,singleBoardSource,paidBoardSource,undoUnplaced,
+    followRepeat,comparePicks,recoverPlainPick} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
@@ -146,7 +148,9 @@ class PlaySession extends ManualSession {
                 });
                 scores.length=v.cards.length;
                 const first=review(this,planned,a,false,reviewed);
-                const choice=reviewLastMove(this,planned,first,reviewed);
+                const reference=reviewLastMove(this,planned,first,reviewed);
+                const choice=reviewTray(this,planned,reference,reviewed);
+                if(choice!==reference)this.prefix=null;
                 if(reviewed.prefix)this.prefix=reviewed.prefix;
                 const result=protect(planned,this.base.memory,choice,scores);
                 const colors=this.mappedColor ? this.world.colors : null;
@@ -156,7 +160,7 @@ class PlaySession extends ManualSession {
                     probeAtFour(planned,this.base.memory,result);
                 if(this.mappedOrdinary || colors?.remaining<=1 ||
                    this.remaining?.template)
-                    compareExits(planned,this.base.memory,result,scores);
+                    compareExits(planned,this.base.memory,result,scores,this.supply,this.totals);
                 if(planned!==observed && result.checked && result.hidden && v.tray.length===5)
                     result.risk='此步依赖暗牌，请先核对盲堆色边，取一张后重新截图。';
                 if(this.activeGold && result.checked && result.action===null){
@@ -168,7 +172,8 @@ class PlaySession extends ManualSession {
                 }
                 if(evidence?.doubt && result.checked && result.hidden && v.tray.length===5)
                     result.risk='领奖后原位可能还有一层。取一张后先截图，确认暗牌已露出。';
-                verifyProbe(planned,this.base.memory,result,scores,colors);
+                verifyProbe(planned,this.base.memory,result,scores,colors,
+                    this.mappedOrdinary ? this.supply : null,this.totals);
                 result.action=preferVisibleMatch(this,planned,result);
                 this.check=result;
                 if (result.checked && result.action===null) {
@@ -235,7 +240,7 @@ class PlaySession extends ManualSession {
             this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,options,[],null,this.base);
         } else if(this.mappedColor){
             const colors=this.world.colors;
-            const priority=colors.rotatingPriority(v,this.totals);
+            const priority=colors.rotatingPriority(v,this.totals,this.supply,this.base.memory);
             this.base.options=priority ? {...rotatingColor,rotation:priority} :
                 colors.remaining>1 ? rotatingColor : mappedColor;
         } else this.base.options=this.useOpeningSearch ? firstBoard :
@@ -282,6 +287,7 @@ export class PlayHint extends HintSession {
     constructor(input,history=null) {
         super(input,history,PlaySession);
         const cloud=history?.original?.cloud;
+        if(this.matched)this.session.supply=templateSupply(history?.original,this.round.slots.length);
         const mode=cloud?.mode??input.resumeMode;
         if(cloud?.mode==='ordinary')this.session.reviewV1=cloud.reviewV1;
         if(mode==='color' || mode==='gold')this.session.detected=mode;
@@ -383,17 +389,21 @@ export class PlayHint extends HintSession {
             // A known triple stays known after re-anchoring. If the tray
             // emptied on the tenth pick, the bonus chooses an unknown kind.
             const before=this.session,after=fresh.session,groups=new Set(rest);
+            // The reward may have removed tiles from the middle of any
+            // stack. Only the totals survive, never a new fixed-slot match.
+            if(groups.size)after.supply=before.supply;
             after.totals=before.totals.slice();
             if(triple)after.totals[17]+=3;
             for(const face of groups)after.totals[face]+=3;
             after.reserveOrder=before.reserveOrder;
             // Keep a buried reserve only if it could not have been removed
             // and the same top is still present. Allocate fresh local IDs.
+            const kept=retainedReserves(before,old,input,groups);
             if(groups.size)for(const c of input.cards){
                 if(!c.reserve)continue;
                 const key=Math.round(c.x/after.pitch),list=before.columns.get(key);
                 if(list?.length===2 && list[1]?.face===c.face && list[0] &&
-                   !groups.has(list[0].face))
+                   (!groups.has(list[0].face) || kept.has(list[0].face)))
                     after.columns.set(key,list.map(({face})=>({face,id:after.nextReserve--})));
             }
         }
@@ -514,7 +524,7 @@ class SnapshotHint extends PlayHint {
     transition(input){
         this.gapProblem=null;
         this.awaitingMove=false;
-        const change=matchExpected(this,input) ?? super.transition(input);
+        const change=undoUnplaced(this,input) ?? matchExpected(this,input) ?? super.transition(input);
         if(change?.frame){
             // A learned, newly unblocked top may still be dim in this image.
             // Keep the pre-pick state intact so another still can verify it.
@@ -539,7 +549,7 @@ class SnapshotHint extends PlayHint {
         // round, and a pending choice alone cannot authorize a pick.
         const recovered=checkGap(this,input,true,problem) ??
             followRepeat(this,input,this.pendingRepeat) ??
-            (this.awaitingMove && (recoverPlainPick(this,input) ??
+            (this.awaitingMove && (paidBoardSource(this,input) ?? recoverPlainPick(this,input) ??
                 singleBoardSource(this,input,repeatCandidates(this,input))));
         if(!recovered){
             this.gapProblem=problem.failure;

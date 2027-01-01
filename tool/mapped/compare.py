@@ -55,7 +55,7 @@ def indexed(path):
     return result
 
 
-def paired(files):
+def paired(files, *, compare_supply=False):
     seen = set()
     for batch, old, new in files:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", batch):
@@ -72,8 +72,15 @@ def paired(files):
             seen.add(deal)
             mode = {"c": "变色", "g": "闪电"}.get(key[0], "普通")
             b = test[k]
-            if any(a.get(setting) != b.get(setting) for setting in ("items", "mix", "auto", "snapshot")):
+            settings = ("items", "mix", "auto", "snapshot", "fixture", "discoveryOrder")
+            if any(a.get(setting) != b.get(setting) for setting in settings):
                 raise ValueError(f"Different trial settings for {k}")
+            omitted = a.get("withoutSupply", False), b.get("withoutSupply", False)
+            if compare_supply:
+                if omitted != (True, False) or a.get("snapshot") in ("first", "repeat"):
+                    raise ValueError(f"Expected layout without and then with supply for {k}")
+            elif omitted[0] != omitted[1]:
+                raise ValueError(f"Different supply settings for {k}, use --compare-supply to compare these")
             for field in ("previous", "known", "learnedAt", "historyHash"):
                 if a.get(field) != b.get(field):
                     raise ValueError(f"Different learning records for {k} ({field})")
@@ -137,8 +144,10 @@ def main():
     parser.add_argument("--pair", nargs=3, metavar=("BATCH", "OLD", "NEW"),
                         action="append", required=True)
     parser.add_argument("--out", help="Prefix for the two optional CSV files")
+    parser.add_argument("--compare-supply", action="store_true",
+                        help="Compare --without-supply to the complete input on the same deals")
     args = parser.parse_args()
-    rows = list(paired(args.pair))
+    rows = list(paired(args.pair, compare_supply=args.compare_supply))
     summary = list(tables(rows))
     for batch, mode, key, n, old, new, p, q, delta, won, lost, low, high, _, ca, cb, sa, sb in summary:
         if batch == "合计":

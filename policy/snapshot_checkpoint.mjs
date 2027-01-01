@@ -20,6 +20,37 @@ function compatible(last,input) {
     return !isOpening(input) && shared>=3 && shared>=old.length-1;
 }
 
+// A verified triple can redraw several marked tops between the last
+// capture and a restart. Require the full template and the normal unique
+// transition proof, then check every survivor at its original site.
+function matchedRedraw(game,input,change) {
+    const s=game.session, pick=change.card?.value;
+    if(!game.matched || !s.mappedColor || !s.world?.colors?.complete ||
+       game.history?.original?.cloud?.mode!=='color' || !pick || change.item ||
+       input.spent?.length || input.pendingShuffle || input.confirmPick!=null ||
+       input.returned || input.reviveUncertain || input.inferredRevival || isOpening(input))return false;
+    const prior=game.frame.view, colors=s.world.colors;
+    if(input.tray.length!==prior.tray.length-2 ||
+       prior.tray.filter(f=>f===pick.face).length!==2)return false;
+    let anchors=0,changed=0;
+    const now=tops(change.frame.view);
+    for(const c of tops(prior)){
+        if(c===pick)continue;
+        const sameSite=now.filter(t=>!!t.reserve===!!c.reserve && (c.reserve || t.slot===c.slot) &&
+            Math.max(Math.abs(t.x-c.x),Math.abs(t.y-c.y))<.10*s.pitch);
+        if(sameSite.length!==1)return false;
+        const [t]=sameSite;
+        if(c.face===t.face){
+            if(!c.reserve && !colors.known.has(c.slot))anchors++;
+        }else{
+            if(c.reserve || !c.marked || !t.marked || !colors.known.has(c.slot) ||
+               colors.fixed.has(c.slot) || !game.mayRecolor(c,t,pick,null,input))return false;
+            changed++;
+        }
+    }
+    return anchors>=3 && changed>0;
+}
+
 // Either transfer can cover the entire reserve left by the other while the app
 // is closed. transition() must already have proved the tray transfer with
 // all three new faces. Require a bijection on the surviving main board.
@@ -173,7 +204,8 @@ export class SnapshotCheckpoint {
                         !next.spent?.length && !same(last.tray,next.tray) &&
                         JSON.stringify(last.cards)===JSON.stringify(next.cards);
                     if((!change?.frame && !pending) || (!log.steps && isOpening(input)))return null;
-                    if(!normal && !coveredReserve(last,next,log.items,change))return null;
+                    if(!normal && !coveredReserve(last,next,log.items,change) &&
+                       !matchedRedraw(game,next,change))return null;
                 }
             }
             if(next.inferredRevival && log.items.move_out){

@@ -142,9 +142,59 @@ struct Slot {
     }
     float root;
 };
+// Optional cloud metadata, independent of local symbol numbers. Every
+// rotating copy is already included in its pair's initial total.
+struct Supply {
+    struct Pair {
+        int total, rotating;
+    } pairs[16];
+    int kinds, changes, gold;
+    Mask fixed;
+
+    bool present() const { return kinds || gold; }
+
+    // read() has already checked the sum. Only ordinary quotas that
+    // differ by at most one triple have a common base count.
+    int baseCount(int size) const {
+        if (!kinds || changes || gold) return 0;
+        const int low = 3 * (size / (3 * kinds));
+        for (const auto& pair : pairs)
+            if (pair.total && pair.total != low && pair.total != low + 3) return 0;
+        return low;
+    }
+
+    bool read(const int32_t* words, size_t length, int size) {
+        *this = {};
+        if (length < 3) return false;
+        const int count = words[0], random = words[1], bolts = words[2];
+        if (count < 0 || count > 16 || random < 0 || random > size || bolts < 0 ||
+            bolts > size - random || length != size_t(3 + 2 * count + bolts))
+            return false;
+        gold = random + bolts;
+        if (gold % 3 || (gold && gold < 10)) return false;
+        int sum = gold;
+        for (int i = 0; i < count; i++) {
+            int total = words[3 + 2 * i], rotating = words[4 + 2 * i];
+            if (total <= 0 || total > size || total % 3 || rotating < 0 || rotating > total)
+                return false;
+            pairs[i] = {total, rotating};
+            sum += total;
+            changes += rotating;
+        }
+        if (sum != size || changes > 24 || (changes && gold)) return false;
+        for (int i = 0; i < bolts; ++i) {
+            const int slot = words[3 + 2 * count + i];
+            if (slot < 0 || slot >= size || fixed.test(slot)) return false;
+            fixed.set(slot);
+        }
+        kinds = count;
+        return true;
+    }
+};
 struct Layout {
     int n;
     Slot slot[S];
+    Supply supply;
 
     // Keep all physical overlaps for exposure, but propagate load only
     // along the nearest edges. Coordinates are eighths of a tile.
@@ -247,7 +297,7 @@ struct Public {
     Items items;
     int mode, active, undo, lastUndo, undoFace;
     u8 face[R], used[K], colors[K], reserve[3];
-    int collected;
+    int collected, expired;
     u8 tick[S];
     u32 shown;
     bool paid() const { return mode == Lightning && collected >= 10; }

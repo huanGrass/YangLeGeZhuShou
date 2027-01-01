@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
-import {layoutKey,needsReview,ordinaryPlan,preferVisibleMatch,review,reviewLastMove} from '../../policy/template_review.mjs';
+import {layoutKey,needsReview,ordinaryPlan,preferVisibleMatch,review,reviewLastMove,reviewTray} from '../../policy/template_review.mjs';
 import {knownClears,protect} from '../../policy/tray_routes.mjs';
 import {HintSession} from '../../policy/screen_hint_session.mjs';
+import {Remaining} from '../../policy/screen_structure.mjs';
 import {TemplateRound} from '../../policy/screen_template.mjs';
 import {prepareShape} from '../../policy/gold_open_play.mjs';
+import {templateSupply,unseenLimits} from '../../policy/cloud_map.mjs';
+import {remainingDeck} from '../../policy/gold_frontier.mjs';
+import {compareExits} from '../../policy/supply_escape.mjs';
+import {ColorPlan} from '../../policy/screen_color.mjs';
+import {verifyProbe} from '../../policy/tray_forecast.mjs';
+import {paidBoardSource} from '../../policy/pick_recovery.mjs';
+import {retainedReserves,supplyGoldForShape} from '../../policy/screen_gold.mjs';
 import {profiles} from '../../policy/review_profiles.mjs';
 import {chooseReview} from './choose_review.mjs';
 import {calibrationSlots,describe} from './calibrate.mjs';
@@ -11,6 +19,152 @@ import {calibrationSlots,describe} from './calibrate.mjs';
 const sequence=Array.from({length:24},(_,i)=>[i,0,i===4?2:1]);
 const blockers=sequence.map((_,i)=>i?[i-1]:[]);
 const shape=prepareShape({sequence,blockers});
+{
+    // Symbol 13 and symbol 4 rotate. The cloud has one exclusive symbol
+    // but cannot tell us which number it has on this device.
+    const colors=new ColorPlan([1,2,3,4,5,6],true);
+    const supply={quotas:[[3,3],[9,3],...Array.from({length:14},()=>[9,0])]};
+    const cleared=new Uint16Array(18);
+    const memory={live:new Uint8Array(7).fill(1),
+        slots:new Map([[1,0],[2,1],[3,2],[4,3]]),shape:{below:[[1],[],[],[],[],[],[]]}};
+    const v={active:138,tray:[],cards:[
+        {id:1,ready:true,face:7},{id:2,ready:false,face:13},
+        {id:3,ready:true,face:4},{id:4,ready:true,face:13}
+    ]};
+    const rank=()=>colors.rotatingPriority(v,cleared,supply,memory);
+    assert.equal(rank(),null);
+    cleared[4]=3;
+    assert.equal(colors.rotatingPriority(v,cleared),null);
+    assert.equal(rank()[0],12);
+    assert.equal(rank()[1],undefined);
+    assert.equal(rank()[2],-5);
+    assert.equal(rank()[3],105);
+    // Previously observed membership survives a redraw. Seeing only
+    // one of the two symbols for the first time is insufficient.
+    v.cards.splice(2,1);
+    assert.equal(rank(),null);
+    colors.shown=1<<4;
+    assert.equal(rank()[2],105);
+    colors.remaining--;
+    colors.taken[13]=1;
+    v.cards.push({id:9,reserve:true,face:13,ready:false});
+    assert.equal(rank()[0],24);
+    assert.equal(rank()[2],150);
+    assert.equal(rank()[3],undefined);
+    v.cards.pop();
+    v.tray=[13];
+    v.cards[1].ready=true;
+    memory.live[0]=0;
+    // Both needed tiles can be taken now. Leave their order to the
+    // ordinary clear search.
+    assert.equal(rank(),null);
+    v.cards[1].ready=false;
+    colors.taken[13]=2;
+    colors.remaining--;
+    v.tray=[13,13];
+    assert.equal(rank(),null);
+    colors.shown|=1<<8;
+    assert.equal(rank(),null);
+}
+{
+    const board={x:240,y:240,parents:[],reserve:false,face:4};
+    const reserve={x:80,y:1000,parents:[],reserve:true,face:4};
+    const items={move_out:0,revive:0,undo:1,shuffle:0};
+    const view={pitch:80,cards:[board,reserve],tray:[],items};
+    const input={...view,tray:[4]};
+    const columns=new Map([[1,[{face:4}]]]),taken=[];
+    const remaining={template:true,total:6,copiesAt:()=>2};
+    const session={pitch:80,activeGold:true,remaining,columns,items,cleared:0,goldMap:{taken}};
+    const game={paid:true,session,frame:{view},project:now=>({view:now})};
+    // A single observed reserve card may still conceal an equal copy.
+    // Only a confirmed earlier pick in the same column excludes that.
+    assert.equal(paidBoardSource(game,input),null);
+    taken.push({...reserve,x:0});
+    assert.equal(paidBoardSource(game,input),null);
+    taken.push({...reserve,face:7});
+    assert.equal(paidBoardSource(game,input).card.value,board);
+    taken.pop();
+    assert.equal(paidBoardSource(game,input),null);
+    // The remaining three cards are one board card and a known pair
+    // in reserve. There need not be another hidden board card.
+    remaining.total=3;
+    remaining.copiesAt=()=>1;
+    columns.set(1,[{face:4},{face:4}]);
+    assert.equal(paidBoardSource(game,input).card.value,reserve);
+    columns.set(1,[{face:4},{face:3}]);
+    assert.equal(paidBoardSource(game,input),null);
+    columns.set(1,[{face:4},{face:4}]);
+    remaining.copiesAt=()=>2;
+    assert.equal(paidBoardSource(game,input),null);
+}
+{
+    // A payout removes the corner of a blind pile. The same symbol
+    // reappears 1/8 of a tile to the side and 1/8 of a tile above.
+    const top={x:40,y:10,face:5,blind:true,parents:[]};
+    const next={...top,x:50,y:0};
+    const anchors=[{x:200,y:100,face:3,parents:[]},{x:280,y:100,face:4,parents:[]}];
+    const view={pitch:80,cards:[top,...anchors],tray:[],items:{undo:1}};
+    const input={...view,tray:[5],cards:[...anchors,next]};
+    const taken=[],unpicked=[[40,10,true],[40,0,true],[50,0,true]];
+    const remaining=Object.assign(Object.create(Remaining.prototype),{template:true,unpicked,paidAt:0});
+    const session={pitch:80,remaining,goldMap:{after:true,taken}};
+    const hint=Object.assign(Object.create(HintSession.prototype),{
+        paid:true,session,frame:{view},project:now=>({view:now})
+    });
+    const turn=(now=input)=>hint.mappedStack(now,top,'moving');
+    assert.equal(turn().view,input);
+    assert.equal(remaining.uniqueBlind(session,top,next),false);
+    assert.equal(remaining.uniqueBlind(session,top,{...top,x:41}),true);
+    assert.equal(turn({...input,cards:[anchors[0],{...anchors[1],x:285},next]}),null);
+    assert.equal(turn({...input,spent:['shuffle']}),null);
+    assert.equal(turn({...input,cards:[...anchors,{...next,x:56}]}),null);
+    taken.push(top);
+    assert.equal(turn(),null);
+    taken.pop();
+    for(const extra of [[50,10,true],[40,0,true],[50,0,false]]){
+        unpicked.push(extra);
+        assert.equal(turn(),null);
+        unpicked.pop();
+    }
+    const corner=unpicked.splice(1,1)[0];
+    assert.equal(turn(),null);
+    unpicked.push(corner);
+    assert.equal(turn(),null);
+}
+{
+    const supply={quotas:[[12,0],[15,0],[18,0]],lightning:{fixed:[1,2,3],random:12,goal:10}};
+    const totals=new Uint8Array(18),groups=new Set([8,7,17]);
+    totals[7]=9;
+    totals[8]=6;
+    totals[17]=9;
+    const columns=new Map([[0,[{face:8},{face:8}]],[1,[{face:7},{face:17}]]]);
+    const example={supply,columns,totals,cleared:24};
+    const old={tray:[7,8,17],cards:[]};
+    const saved=(cards=[],s=example)=>retainedReserves(s,old,{cards},groups);
+    // Even if 8 came from the smallest quota, enough copies existed
+    // on the board to finish its triple without either stored copy.
+    assert.deepEqual(saved(),new Set([8,17]));
+    const tile={parents:[],face:7};
+    assert.deepEqual(saved([tile]),groups);
+    for(const change of [{reserve:true},{forecast:true},{parents:[3]}])
+        assert.ok(!saved([{...tile,...change}]).has(7));
+    assert.equal(saved([tile],{...example,cleared:27}).size,0);
+    assert.equal(saved([tile],{...example,supply:null}).size,0);
+    assert.equal(retainedReserves(example,old,{cards:[tile]},new Set()).size,0);
+    // The same reserve top must not count twice. A second board tile
+    // raises the observed count of symbol 7 to 13, ruling out a quota of 12.
+    old.cards=[tile,{...tile,reserve:true}];
+    assert.ok(!saved().has(7));
+    old.cards=[tile,tile];
+    assert.ok(saved().has(7));
+    old.cards=Array(8).fill(tile);
+    assert.equal(saved().size,0);
+    old.cards=[];
+    columns.set(2,[{face:8},{face:8}]);
+    assert.ok(!saved().has(8));
+    columns.set(2,[null]);
+    assert.equal(saved().size,0);
+}
 const slots=sequence.map(([x,y,k],i)=>[5+10*x,y,k===2,blockers[i]]);
 const layout=layoutKey(slots,80);
 assert.ok(layout);
@@ -24,6 +178,131 @@ function session(plan,key=layout){
     const memory={shape,live:new Uint8Array(24).fill(1),slots:new Map([[1,0],[2,1]])};
     return {round:{slots},base:{memory},pitch:80,mappedOrdinary:true,columns:new Map(),
         totals:new Uint8Array(18),faces:new Map(),reviewV1:{plan,layout:key}};
+}
+{
+    const supply={quotas:[[3,0],[6,0],[3,0]]};
+    const cleared=new Uint16Array(18);
+    cleared[14]=3;
+    const view={tray:[2],cards:[{face:9},{face:0},{face:14}],active:9};
+    const limit=unseenLimits(view,cleared,supply);
+    assert.deepEqual([limit[2],limit[9],limit[14],limit[1]],[2,2,2,0]);
+    assert.equal(unseenLimits({...view,active:12},cleared,supply),null);
+    const open=unseenLimits({...view,tray:[]},cleared,supply);
+    assert.deepEqual([open[14],open[9],open[6],open[15]],[2,2,3,3]);
+    const tied=unseenLimits({...view,cards:[{face:9},{face:14,forecast:true}]},cleared,supply);
+    assert.deepEqual([tied[14],tied[2],tied[9],tied[3]],[3,5,5,0]);
+    assert.equal(unseenLimits({...view,tray:[2,1]},cleared,supply),null);
+    assert.equal(unseenLimits(view,cleared,{quotas:[[3,0],[6,3],[3,0]]}),null);
+    const all=unseenLimits({tray:[],cards:[],active:48},[],
+        {quotas:Array.from({length:16},()=>[3,0])});
+    assert.deepEqual([...all.slice(1,17)],Array(16).fill(3));
+}
+{
+    // Two visible copies versus one. For quotas 6 and 3 the unseen
+    // multiplicities have weights 1/(4!2!) and 1/(1!5!), a 5:2 ratio.
+    const seen=new Int16Array(18),cleared=new Uint16Array(18);
+    seen[15]=2;
+    seen[9]=1;
+    const supply={quotas:[[3,0],[6,0]]};
+    const deck=remainingDeck(9,seen,cleared,supply);
+    const values=Array.from({length:700},(_,i)=>deck(()=>(i+.5)/700));
+    assert.equal(values.filter(b=>b[15]===4 && b[9]===2).length,500);
+    assert.equal(values.filter(b=>b[15]===1 && b[9]===5).length,200);
+    for(const bag of values)assert.equal(bag.reduce((a,b)=>a+b,0),6);
+    assert.equal(remainingDeck(9,seen,cleared,{quotas:[[3,3],[6,0]]}),undefined);
+    assert.equal(remainingDeck(6,seen,cleared,supply),undefined);
+    cleared[15]=3;
+    const forced=remainingDeck(6,seen,cleared,supply);
+    for(const draw of [0,.5,.999])assert.equal(forced(()=>draw)[15],1);
+    // Account for known removals after payout. Bolts cannot take a
+    // regular quota or be assigned to a new, unseen regular symbol.
+    const gold={...supply,lightning:{fixed:[1,2],random:10,goal:10}};
+    seen[17]=1;
+    cleared[17]=9;
+    const paid=remainingDeck(9,seen,cleared,gold)(()=>.85);
+    assert.deepEqual([paid[15],paid[9],paid[17]],[1,2,2]);
+    seen[17]=4;
+    assert.equal(remainingDeck(9,seen,cleared,gold),undefined);
+    seen[17]=0;
+    seen[1]=1;
+    cleared[17]=0;
+    assert.equal(remainingDeck(6,seen,cleared,supply),undefined);
+}
+{
+    // Three vertical piles after payout. The extra triple must be one
+    // of the four observed symbols. With a shuffle available the final
+    // pick-only check should still use its broad set of possible draws.
+    const supply={quotas:[[3,0],[3,0],[3,0],[6,0]],lightning:{fixed:[],random:12,goal:10}};
+    const cleared=new Uint16Array(18);
+    cleared[17]=12;
+    const cards=[2,3,4].map((face,i)=>({id:i+1,face,ready:true,parents:[]}));
+    const live=Array(11).fill(1);
+    const memory={paid:true,live,slots:new Map(cards.map((c,i)=>[c.id,i])),
+        shape:{blockers:live.map((_,i)=>i<3?[]:[i-3])}};
+    function exit(shuffle,counts){
+        const v={active:15,tray:[1,2,3,4],cards,items:{shuffle}};
+        const result={action:1};
+        compareExits(v,memory,result,[3,2,1],counts,cleared);
+        return result.action;
+    }
+    assert.equal(exit(false,null),2);
+    assert.equal(exit(false,supply),1);
+    assert.equal(exit(true,supply),2);
+    cards[0].forecast=true;
+    assert.equal(exit(false,supply),2);
+}
+{
+    // Exhaust the assignments for a small uneven deck. Include a symbol
+    // absent from the deal, quota ties and contradictory observations.
+    function permutations(a){
+        return a.length ? a.flatMap((f,i)=>permutations(a.filter((_,j)=>i!==j))
+            .map(tail=>[f,...tail])) : [[]];
+    }
+    for(const capacities of [[9,6,3,0],[6,3,6,0]]){
+        const choices=permutations(capacities);
+        const supply={quotas:capacities.filter(Boolean).map(n=>[n,0])};
+        const active=capacities.reduce((a,b)=>a+b);
+        for(let code=0;code<4096;code++){
+            const seen=capacities.map((_,i)=>[0,1,3,4,6,7,9,10][(code>>3*i)&7]);
+            const cards=seen.flatMap((n,i)=>Array(n).fill({face:i+1}));
+            const got=unseenLimits({active,cards,tray:[]},[],supply);
+            const valid=choices.filter(count=>seen.every((n,i)=>n<=count[i]));
+            if(!valid.length)assert.equal(got,null);
+            else assert.deepEqual([...got.slice(1,5)],
+                seen.map((n,i)=>Math.max(...valid.map(count=>count[i]))-n));
+        }
+    }
+}
+{
+    // One pair is waiting on a known tile under both tops. Unknown cards
+    // cannot contain a seventh copy. Only the other top can make a new pair.
+    const view={active:27,tray:[1,1,2,3,4],cards:[
+        {id:1,face:5,ready:true},{id:2,face:2,ready:true},{id:3,face:1,ready:false}
+    ]};
+    const sequence=Array.from({length:22},(_,i)=>[i+1]);
+    const parents=sequence.map((_,i)=>i<2?[]:i===2?[0,1]:[i%2]);
+    const memory={shape:{sequence,parents},live:sequence.map(()=>true),
+        slots:new Map(sequence.map(([id],i)=>[id,i]))};
+    const supply={quotas:Array.from({length:5},()=>[6,0])};
+    const result={action:1,checked:true,risk:'probe'};
+    verifyProbe(view,memory,result,[100,0]);
+    assert.equal(result.action,1);
+    verifyProbe(view,memory,result,[100,0],null,supply,[0,3]);
+    assert.equal(result.action,2);
+    verifyProbe({...view,lastUndo:2},memory,result,[100,0],null,supply,[0,3]);
+    assert.equal(result.action,null);
+}
+{
+    const s=session('regular');
+    s.complete=true;
+    const lightning={fixed:[1,2],random:10,goal:10};
+    const original={supply:{quotas:[[6,0],[6,0]],lightning},
+        cloud:{mode:'gold',lightningAllowance:2}};
+    s.supply=templateSupply(original,24);
+    assert.equal(s.supply,original.supply);
+    for(const fixed of [[1,1],[-1,2],[0,24],[1],null])
+        assert.equal(templateSupply({...original,
+            supply:{...s.supply,lightning:{...lightning,fixed}}},24),null);
 }
 for(const plan of ['regular','late','pressure','pressureFast','rescue'])assert.equal(ordinaryPlan(session(plan)),plan);
 assert.equal(ordinaryPlan(session('pressureFast','stale')),'regular');
@@ -129,6 +408,38 @@ assert.equal(ordinaryPlan(cached),'late');
     assert.equal(pick(),-4);
 }
 
+// A blind pair at one site can stay visually unchanged just like the
+// reserve. Preserve the tray guard and do not assume the buried face.
+{
+    const slots=[[0,0,true,[]],[0,0,true,[0]],[80,0,false,[]]];
+    const memory={slots:new Map([[1,0],[3,2]]),live:[1,1,1],shape:{children:[[1],[],[]]}};
+    const s={mappedOrdinary:true,round:{slots},base:{memory},totals:new Uint16Array(18)};
+    const blind={id:1,face:11,ready:true,blind:true};
+    const reserve={id:-2,face:11,ready:true,reserve:true};
+    const lower={id:-1,face:11,ready:false,reserve:true,parents:[-2]};
+    const plain={id:3,face:11,ready:true};
+    const v={cards:[blind,reserve,plain],active:9,tray:[]};
+    const choice={action:1};
+    const checked={...choice,checked:true,hidden:0,routes:new Map([[1,0],[3,1],[-2,0]])};
+    assert.equal(preferVisibleMatch(s,v,choice),3);
+    assert.equal(preferVisibleMatch(s,v,checked),-2);
+    assert.equal(preferVisibleMatch(s,{...v,lastUndo:-2},checked),1);
+    assert.equal(preferVisibleMatch(s,{...v,cards:[blind,plain]},choice),1);
+    assert.equal(preferVisibleMatch(s,{...v,cards:[blind,reserve,lower]},choice),1);
+    assert.equal(preferVisibleMatch(s,{...v,cards:[blind,reserve,{...lower,face:4}]},choice),-2);
+    assert.equal(preferVisibleMatch(s,{...v,cards:[blind,reserve,{...plain,forecast:true}]},choice),-2);
+    for(const extra of [{legacyBatch:true},{replayingPick:true},{mappedOrdinary:false}])
+        assert.equal(preferVisibleMatch({...s,...extra},v,choice),1);
+    assert.equal(preferVisibleMatch(s,v,{action:1,checked:true,risk:'probe'}),1);
+    // All three possible copies are already on screen.
+    s.supply={quotas:[[3,0],[3,0],[3,0]]};
+    assert.equal(preferVisibleMatch(s,v,choice),1);
+    s.supply={quotas:[[6,0],[3,0]]};
+    assert.equal(preferVisibleMatch(s,v,choice),3);
+    slots[1][0]=10;
+    assert.equal(preferVisibleMatch(s,v,choice),1);
+}
+
 // Preserve the choice for incomplete columns, covered or undone tiles
 // and unverified maps. Input order must not affect the new choice.
 {
@@ -151,6 +462,23 @@ assert.equal(ordinaryPlan(cached),'late');
     assert.equal(forced.hidden,0);
     assert.equal(preferVisibleMatch(s,view,forced),1);
     assert.equal(preferVisibleMatch(s,view,{...forced,routes:new Map([[-4,0],[1,1]])}),-4);
+    const color={...s,mappedOrdinary:false,mappedColor:true,world:{colors:{remaining:2}}};
+    assert.equal(preferVisibleMatch(color,view,forced),-4);
+    color.world.colors.remaining=1;
+    assert.equal(preferVisibleMatch(color,view,forced),1);
+    assert.equal(preferVisibleMatch(color,view,{...forced,routes:new Map([[-4,0],[1,1]])}),-4);
+    assert.equal(preferVisibleMatch({...color,mappedColor:false},view,forced),-4);
+    const paid={...s,mappedOrdinary:false,activeGold:true,remaining:{template:true}};
+    const board={...leaf,blind:false};
+    const after={...view,cards:[top,board,under]};
+    assert.equal(preferVisibleMatch(paid,after,forced),1);
+    assert.equal(preferVisibleMatch(paid,after,{action:-4}),1);
+    assert.equal(preferVisibleMatch({...paid,remaining:null},after,forced),-4);
+    assert.equal(preferVisibleMatch({...paid,remaining:{template:false}},after,forced),-4);
+    assert.equal(preferVisibleMatch(paid,{...after,lastUndo:1},forced),-4);
+    assert.equal(preferVisibleMatch(paid,after,{...forced,routes:new Map([[-4,0],[1,1]])}),-4);
+    for(const c of [{...board,forecast:true},{...board,ready:false},{...board,face:14}])
+        assert.equal(preferVisibleMatch(paid,{...after,cards:[top,c,under]},forced),-4);
     assert.equal(preferVisibleMatch(s,view,{action:-4,checked:true,risk:'probe'}),-4);
     const tied=protect({...view,items:{},cards:[top,leaf,under]},m,99,[9,1,null]);
     assert.equal(tied.action,-4);
@@ -177,6 +505,27 @@ const cards=[{id:1,ready:true,face:2},{id:2,ready:true,face:4}];
 const v={active:102,tray:[1,2,3,4,5],items:{move_out:true,revive:true},cards};
 const used={...v,items:{...v.items,revive:false}};
 const before=structuredClone(used);
+{
+    const s={...session('regular'),mappedOrdinary:false,activeGold:true,complete:true};
+    const gold=supplyGoldForShape(shape,{planGold:{limit:2}},[],null,{memory:{},record(){}});
+    s.goldPolicy=gold;
+    const ticking={cards:[{id:1,ready:true,gold:1},{id:2,ready:true,gold:1},{id:3,ready:false,gold:1}]};
+    const losses=[];
+    globalThis.templatePick=(_,buffer)=>{
+        losses.push(new Int32Array(buffer)[61]);
+        return -1;
+    };
+    try{
+        review(s,v,1);
+        gold.record(ticking,'move_out');
+        assert.equal(gold.expired,0);
+        gold.record(ticking,1);
+        assert.equal(gold.expired,1);
+        review(s,v,1);
+        review(s,v,1);
+        assert.deepEqual(losses,[0,1]);
+    }finally{delete globalThis.templatePick;}
+}
 let calls=0,states=[],compact=[];
 globalThis.templatePick=(_,state)=>{
     const words=new Int32Array(state);
@@ -227,8 +576,56 @@ for(const n of [3,4,5,6,7])for(const held of [0,1,2])for(const free of [0,1,2,3]
 assert.equal(needsReview({...v,items:{undo:true}},60),false);
 assert.equal(needsReview({...v,items:{undo:true},undo:0},60),true);
 
-// Only the last transfer gets a second comparison. Keep both caches
-// across repeated frames, even when the first review changes the pick.
+// A tray comparison must not evict the layout's prior review. The
+// native code verifies the full route and remaining item permissions.
+{
+    const s=session('regular'),seen=[],modes=[];
+    const report={scores:[10,2],prefix:[1,2]};
+    globalThis.templatePick=(_,buffer)=>{
+        const state=new Int32Array(buffer);
+        seen.push([state[59],state[6],state[60]]);
+        modes.push(state[62]);
+        return state[59]===5 ? 1 : -1;
+    };
+    try{
+        for(let i=0;i<2;i++){
+            assert.equal(review(s,v,1),1);
+            assert.equal(reviewTray(s,v,1,report),2);
+            assert.deepEqual(report,{});
+        }
+        assert.equal(reviewTray(s,{...v,cards:[...cards].reverse()},1),2);
+        for(const a of [null,'revive','shuffle'])assert.equal(reviewTray(s,v,a),a);
+        for(const flags of [{replayingPick:true},{legacyBatch:true},{mappedOrdinary:false}])
+            assert.equal(reviewTray({...s,...flags},v,1),1);
+        for(const fields of [{active:18},{active:249},{tray:[1,2,3]},{items:{},active:30}])
+            assert.equal(reviewTray(s,{...v,...fields},1),1);
+        assert.deepEqual(seen,[[0,0,0],[5,0,0]]);
+        assert.deepEqual(modes,[0,0]);
+        assert.equal(reviewTray(s,{...v,active:246},1),2);
+        assert.equal(reviewTray(s,{...v,active:168},'move_out'),'move_out');
+        // Two known copies can lead to a different confirmed clear
+        // even when the player no longer has items.
+        assert.equal(reviewTray(s,{...v,tray:[1,2,2,4],items:{}},1),2);
+        assert.equal(reviewTray(s,{...v,tray:[1,2,2,4]},'move_out'),'move_out');
+        assert.equal(reviewTray(s,{...v,items:{}},1),2);
+        assert.equal(reviewTray(s,{...v,lastUndo:2},1),1);
+        assert.equal(reviewTray(s,{...used,tray:[1,2,3,4,5,6]},1),1);
+        assert.equal(reviewTray(s,v,'move_out'),2);
+        assert.deepEqual(seen.slice(-3),[[5,0,0],[5,0,0],[5,-102,0]]);
+        const plain={...s,mappedOrdinary:false};
+        const colorful={...plain,mappedColor:true,world:{colors:{
+            shown:0,known:[0,1,2],fixed:new Set([0]),taken:new Uint8Array(18)
+        }}};
+        const paid={...plain,cleared:0,remaining:{template:true,layout:slots,total:v.active}};
+        assert.ok(modes.every(p=>p===0));
+        assert.equal(reviewTray(colorful,{...v,active:204},1),2);
+        assert.equal(reviewTray(colorful,{...v,active:207},1),1);
+        assert.equal(reviewTray(paid,v,1),2);
+        assert.equal(reviewTray({...plain,activeGold:true,complete:true},v,1),1);
+        assert.deepEqual(modes.slice(-2),[0,0]);
+    }finally{delete globalThis.templatePick;}
+}
+
 const lastMove={...v,items:{move_out:true},tray:[1,3,5],active:60};
 const requests=[];
 let answer=0;

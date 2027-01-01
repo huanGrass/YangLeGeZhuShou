@@ -1,5 +1,5 @@
 #pragma once
-#include "board.hpp"
+#include "quotas.hpp"
 
 namespace tiles::mapped {
 // Independent of the deal. All alternatives start from the same simulated
@@ -56,6 +56,8 @@ struct Pool {
 };
 
 struct Inventory {
+    QuotaPosterior quotas;
+    bool conditioned = false;
     int left, base[K], remain[K], missing;
     bool uniform;
     int unknown[K], unseen, rotating[K], choices[K], nchoices, mystery;
@@ -69,6 +71,24 @@ struct Inventory {
     double mass[K][maxUnknown + 1], density[K][9];
     int range[K];
     bool variable = false;
+
+    // With every kind identified and a perfectly balanced quota list,
+    // assigning the extra triples below already gives the exact law.
+    // Preserve its draw order and avoid solving a larger assignment.
+    static bool balanced(const Public& p, const int* known, int total) {
+        const auto& q = p.g->supply;
+        if (p.mode != Ordinary || q.kinds < 15 || total != p.g->n) return false;
+        const int low = q.baseCount(total);
+        if (!low) return false;
+        int kinds = 0, extras = (total - low * q.kinds) / 3;
+        for (int f = 1; f < K; ++f) {
+            const int seen = known[f] + p.used[f];
+            if (seen > low + 3 || (f == 17 && seen)) return false;
+            if (seen) ++kinds;
+            if (seen > low) --extras;
+        }
+        return kinds == q.kinds && extras >= 0;
+    }
 
     bool posterior(int total, int kinds) {
         if (kinds < 15 || total > S || missing < 1 || missing > maxUnknown) return false;
@@ -119,6 +139,7 @@ struct Inventory {
     // additionally split out the still rotating positions, including kinds
     // never observed. Undo freezes a marked tile just like a regular pick.
     bool fit(const Public& p, bool separate) {
+        conditioned = false;
         int known[K]{}, marked[K]{};
         int total = p.active;
         for (int f = 0; f < K; f++) {
@@ -136,6 +157,10 @@ struct Inventory {
         left = p.active;
         for (int f = 1; f < K; f++) left -= known[f];
         if (left < 0 || left > p.live.count() - p.known.count()) return false;
+        if (separate && p.g->supply.present() && !balanced(p, known, total) && quotas.fit(p, known, marked)) {
+            conditioned = true;
+            return true;
+        }
         mystery = nchoices = 0;
         bool separateGold = p.mode == Lightning && separate;
         separate &= p.mode == Color;
@@ -213,6 +238,17 @@ struct Inventory {
 
     bool draw(Stream& r, Pool& bag, Pool& roll, Pattern& batches) const {
         int count[K]{};
+        if (conditioned) {
+            int changes[K]{};
+            if (!quotas.draw(r, count, changes)) return false;
+            for (int f = 1; f < K; ++f) {
+                for (int i = 0; i < count[f]; ++i) bag.faces[bag.n++] = f;
+                for (int i = 0; i < changes[f]; ++i) roll.faces[roll.n++] = f;
+            }
+            batches.plain.scramble(r, bag.faces, bag.n);
+            batches.color.scramble(r, roll.faces, roll.n);
+            return bag.n + roll.n + quotas.fixed.count() == left;
+        }
         std::copy(base + 1, base + K, count + 1);
         int need = missing;
         if (variable && !allocate(r, count, need)) return false;
@@ -274,17 +310,23 @@ struct World {
     Public p;
     Stream rng;
     u8 hidden[S];
+    Mask inactive;
     u64 world;
     bool make(const Public& base, Stream& stream, const Inventory& law, Pattern& batches) {
         p = base;
         rng.x = 0x9e3779b97f4a7c15ull * u64(stream.next() | 1);
         world = 0;
+        inactive = {};
         Pool bag, rot;
         if (!law.draw(stream, bag, rot, batches)) return false;
 
         int options[S], m = 0;
         p.live.each([&](int i) {
-            if (!p.known.test(i)) {
+            if (law.conditioned && law.quotas.fixed.test(i)) {
+                // The timer starts only on exposure. Leave the public
+                // face, visibility mask and target list untouched.
+                hidden[i] = 17;
+            } else if (!p.known.test(i)) {
                 options[m++] = i;
             } else
                 hidden[i] = p.face[i];
@@ -320,7 +362,32 @@ struct World {
             if (!f) return false;
             hidden[i] = f;
         }
-        return !(bag.n || rot.n);
+        if (bag.n || rot.n) return false;
+        if (p.early() && law.conditioned && !p.items.shuffle) placeInactive(options);
+        return true;
+    }
+    // A shuffle can bury bolts whose timers already ran out. Count only
+    // observed uses and expirations, subtract every spent bolt we can
+    // locate, then sample the rest outside the protected fixed sites.
+    void placeInactive(int* slots) {
+        int n = p.expired + p.collected - p.used[17] - p.tray.count[17];
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < p.reserve[j]; ++k) n -= p.face[S + 2 * j + k] == 17;
+        if (n <= 0) return;
+        int count = 0;
+        p.live.each([&](int i) {
+            if (hidden[i] != 17) return;
+            if (p.ready.test(i))
+                n -= !p.tick[i];
+            else if (!p.g->supply.fixed.test(i))
+                slots[count++] = i;
+        });
+        if (n > count) return;
+        while (n-- > 0) {
+            const int j = rng.idx(count);
+            inactive.set(slots[j]);
+            slots[j] = slots[--count];
+        }
     }
     void expose(int i) {
         p.ready.clear(i);
@@ -334,7 +401,7 @@ struct World {
                 p.known.set(j);
                 p.ready.set(j);
                 p.face[j] = hidden[j];
-                if (p.early() && hidden[j] == 17) p.tick[j] = 4;
+                if (p.early() && hidden[j] == 17 && !inactive.test(j)) p.tick[j] = 4;
             } else if (!p.known.test(j) && (wait & p.known).any() && g.visible(g.slot[j], p.live)) {
                 p.known.set(j);
                 p.face[j] = hidden[j];
@@ -357,6 +424,8 @@ struct World {
         world = rng.x;
         pool.each([&](int i) {
             hidden[i] = f[--n];
+            // Every bolt in the shuffled pool has already lost its timer.
+            if (p.early() && hidden[i] == 17) inactive.set(i);
             world = (world ^ (u64(hidden[i]) * 113 + i)) * 0x9e3779b97f4a7c15ull;
             // A recalled tile can be covered again after undo. A redraw
             // invalidates its old face until the tile is visible again.
@@ -444,8 +513,8 @@ struct World {
             if (a == i) {
                 hit = 1;
                 p.tick[i] = 0;
-            } else
-                p.tick[i]--;
+            } else if (--p.tick[i] == 0)
+                ++p.expired;
         });
         p.collected += hit;
         return hit && p.collected == 10;

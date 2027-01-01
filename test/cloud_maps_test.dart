@@ -127,18 +127,25 @@ void main() {
       expect((await decode())['daily'].containsKey('reviewV1'), isFalse);
     }
   });
-  test('only the validated lightning allowance reaches the planner', () async {
+  test('legacy maps keep fixed timers separate from the random pool', () async {
     for (final kind in ['daily', 'world']) {
       expect(maps[kind], isNot(contains('lightningAllowance')));
     }
     final gold = (await lightningMaps(12, 10))['world'] as Json;
-    expect(gold.keys,
-        unorderedEquals(['mode', 'layout', 'colors', 'lightningAllowance']));
+    expect(
+        gold.keys,
+        unorderedEquals(
+            ['mode', 'layout', 'colors', 'supply', 'lightningAllowance']));
+    expect(gold['supply']['lightning'], {
+      'fixed': List.generate(9, (i) => i + 100),
+      'random': 3,
+      'goal': 10,
+    });
     expect(gold['lightningAllowance'], 2);
     expect((await lightningMaps(15, 10))['world']['lightningAllowance'], 5);
     await expectLater(lightningMaps(12, 13), throwsFormatException);
   });
-  test('v2 reconstructs geometry and keeps quotas out of the planner',
+  test('v2 retains anonymous pairs, without empty kinds or raw face ids',
       () async {
     final data = compactExample();
     final decoded = await decodeCloudMaps(archive(data), day);
@@ -162,8 +169,20 @@ void main() {
     ]);
     expect(decoded['daily']['reviewV1'], data['daily']['reviewV1']);
     expect(decoded['world']['colors'], [1, 2, 5]);
-    expect(
-        decoded['world'].keys, unorderedEquals(['mode', 'layout', 'colors']));
+    expect(decoded['world'].keys,
+        unorderedEquals(['mode', 'layout', 'colors', 'supply']));
+    expect(decoded['daily']['supply'], {
+      'quotas': [
+        [3, 0],
+        [3, 0]
+      ]
+    });
+    expect(decoded['world']['supply'], {
+      'quotas': [
+        [3, 1],
+        [3, 2]
+      ]
+    });
     data['world'] = {
       'mode': 'gold',
       'slots': data['world']['slots'],
@@ -178,8 +197,39 @@ void main() {
     };
     final gold = (await decodeCloudMaps(archive(data), day))['world'];
     expect(gold['lightningAllowance'], 1);
-    expect(gold.keys,
-        unorderedEquals(['mode', 'layout', 'colors', 'lightningAllowance']));
+    expect(
+        gold.keys,
+        unorderedEquals(
+            ['mode', 'layout', 'colors', 'supply', 'lightningAllowance']));
+    expect(gold['supply']['lightning'], data['world']['lightning']);
+  });
+  test('legacy and compact pools agree after a palette permutation', () async {
+    final legacy = jsonDecode(utf8.decode(gzip.decode(fixture)));
+    final compact = <String, dynamic>{'version': 2, 'date': day};
+    for (final kind in ['daily', 'world']) {
+      final raw = legacy[kind];
+      final counts = raw['counts'], pool = raw['colorPool'];
+      final slots = raw['slots'] as List;
+      int minCoord(int axis) =>
+          slots.map<int>((s) => s[axis] as int).reduce((a, b) => a < b ? a : b);
+      final x = minCoord(0), y = minCoord(1);
+      compact[kind] = {
+        'mode': raw['mode'],
+        'slots': [
+          for (final s in slots) [s[0] - x, s[1] - y, s[3] == 2 ? 1 : 0]
+        ],
+        'quotas': [
+          for (var i = 16; i >= 1; i--) [counts['$i'] ?? 0, pool['$i'] ?? 0]
+        ],
+        if (kind == 'world') 'colorSlots': raw['colorSlots']
+      };
+    }
+    final decoded = await decodeCloudMaps(archive(compact), day);
+    for (final kind in ['daily', 'world']) {
+      expect(decoded[kind]['supply'], maps[kind]['supply']);
+    }
+    // One symbol can only appear on a rotating tile on this layout.
+    expect(decoded['world']['supply']['quotas'].first, [3, 3]);
   });
   test('v2 rejects broken geometry, inventory and special slots', () async {
     for (final edit in <void Function(dynamic)>[
@@ -397,6 +447,128 @@ void main() {
     addTearDown(runtime.close);
     return runtime;
   }
+
+  group('equal faces on the partial board after a lightning reward', () {
+    Json frame(int taken, List<int> hand,
+        {bool undo = true, bool blind = false}) {
+      final faces = [1, 1, 1, 1, 2, 2, 2, 3, 3, 3];
+      return {
+        'pitch': 80,
+        'rules': 'auto',
+        'items': {for (final key in items.keys) key: key != 'undo' || undo},
+        'colorFaces': [],
+        'spent': <String>[],
+        'tray': hand,
+        'cards': <Json>[
+          for (var i = taken < 10 ? 0 : 1; i <= faces.length; i++)
+            {
+              'x': 80 + i % 5 * 120,
+              'y': 120 + i ~/ 5 * 120,
+              'face': i == 0 ? 17 : faces[i - 1],
+              if (i == 0) 'gold': 4,
+              'parents': <int>[],
+              'blind': blind && i == 4,
+              'reserve': false,
+              'marked': false,
+            }
+        ]
+      };
+    }
+
+    PolicyRuntime paid({bool blind = false}) {
+      final layout = [
+        for (var i = 0; i < 12; i++) [0, 0, false, List.generate(i, (j) => j)],
+        for (var i = 1; i <= 10; i++)
+          [i % 5 * 12, i ~/ 5 * 12, blind && i == 4, <int>[]],
+        for (var i = 1; i <= 2; i++)
+          [
+            i * 12,
+            0,
+            false,
+            [i + 11]
+          ]
+      ];
+      maps['world'] = {
+        'mode': 'gold',
+        'layout': layout,
+        'colors': [],
+        'lightningAllowance': 2,
+        'supply': {
+          'quotas': [
+            [3, 0],
+            [3, 0],
+            [6, 0]
+          ],
+          'lightning': {
+            'fixed': List.generate(12, (i) => i),
+            'random': 0,
+            'goal': 10,
+          }
+        }
+      };
+      final runtime = engine();
+      for (var i = 0; i < 10; i++) {
+        final result =
+            runtime.evaluate(frame(i, List.filled(i % 3, 17), blind: blind));
+        expect(result['complete'], true, reason: 'timer $i');
+        expect(result['collected'], i);
+      }
+      final after = runtime.evaluate(frame(10, [], blind: blind));
+      expect(after['paid'], true);
+      expect(after['cleared'], 12);
+      return runtime;
+    }
+
+    test('one tray change commits no particular site and survives restart', () {
+      final runtime = paid();
+      final one = frame(10, [1]);
+      final result = runtime.evaluate(one);
+      expect(result['steps'], 11);
+      expect(result['cleared'], 12);
+      expect(result['outOfSync'], isNot(true));
+      expect(result['complete'], false);
+      expect(result['item'], isNot('undo'));
+      final resumed = engine(cloud: false);
+      expect(resumed.evaluate(one)['steps'], 11);
+      final previous = frame(10, [], undo: false)..['spent'] = ['undo'];
+      final undone = resumed.evaluate(previous);
+      expect(undone['steps'], 10);
+      expect(undone['usedItem'], 'undo');
+      expect(undone['cleared'], 12);
+    }, skip: !native);
+
+    test('a second unlocated pick must wait for a changed board', () {
+      final runtime = paid();
+      expect(runtime.evaluate(frame(10, [1]))['steps'], 11);
+      final second = runtime.evaluate(frame(10, [1, 1]));
+      expect(second['outOfSync'], true);
+      expect(second['steps'], 11);
+    }, skip: !native);
+
+    test('a stationary single blind site and reordered detections', () {
+      final runtime = paid(blind: true);
+      final one = frame(10, [1], blind: true);
+      one['cards'] = (one['cards'] as List).reversed.toList();
+      final result = runtime.evaluate(one);
+      expect(result['outOfSync'], isNot(true));
+      expect(result['steps'], 11);
+      expect(result['item'], isNot('undo'));
+      expect(runtime.evaluate(one)['steps'], 11);
+    }, skip: !native);
+
+    test('a changed covered face cannot prove an interchangeable pick', () {
+      final runtime = paid();
+      final one = frame(10, [1]);
+      (one['cards'] as List).add({
+        ...one['cards'][0] as Json,
+        'x': 240,
+        'parents': [0]
+      });
+      final result = runtime.evaluate(one);
+      expect(result['outOfSync'], true);
+      expect(result['steps'], 10);
+    }, skip: !native);
+  });
 
   test('multi-step is optional on a cached position and stops at six', () {
     final runtime = engine();
@@ -680,7 +852,74 @@ globalThis.advise=message=>{
     expect(local['limit'], 'auto');
   }, skip: !native);
 
-  test('a resumed round keeps its matched lightning allowance offline',
+  test('an offline checkpoint can cross a verified color redraw', () {
+    // The first pick leaves a 1 in the tray. The next three remove a
+    // triple of 2s and redraw the last six marked positions together.
+    const faces = [1, 2, 2, 2, 1, 1, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6];
+    maps['world'] = {
+      'mode': 'color',
+      'layout': [
+        for (var i = 0; i < faces.length; i++)
+          [i % 6 * 8, i ~/ 6 * 8, false, []]
+      ],
+      'colors': [12, 13, 14, 15, 16, 17],
+      'supply': {
+        'quotas': [
+          for (var i = 1; i <= 6; i++) [3, i > 4 ? 3 : 0]
+        ]
+      }
+    };
+    Json after(int n) => {
+          'pitch': 80,
+          'rules': 'auto',
+          'colorFaces': [5, 6],
+          'items': {for (final key in items.keys) key: true},
+          'spent': [],
+          'tray': [if (n > 0) 1, if (n == 2 || n == 3) 2, if (n == 3) 2],
+          'cards': [
+            for (var i = n; i < faces.length; i++)
+              <String, dynamic>{
+                'face': n == 4 && i >= 12 ? 11 - faces[i] : faces[i],
+                'x': 80 * (1 + i % 6),
+                'y': 80 * (1 + i ~/ 6),
+                'blind': false,
+                'reserve': false,
+                'marked': i >= 12,
+                'parents': [],
+              }
+          ]
+        };
+    final live = engine();
+    for (var n = 0; n < 4; n++) {
+      final result = live.evaluate(after(n));
+      expect(result['steps'], n);
+      expect(result['complete'], true);
+    }
+    final saved = live.read('round-v1.json');
+    final expected = live.evaluate(after(4));
+    expect(expected['cleared'], 3);
+    live.close();
+    final resumed = engine(cloud: false);
+    resumed.save('round-v1.json', saved);
+    final result = resumed.evaluate(after(4));
+    expect(result['steps'], 4);
+    expect(result['cleared'], 3);
+    expect(result['cloudMap']['mode'], 'color');
+    expect(result['index'], expected['index']);
+    for (final corrupt in [false, true]) {
+      resumed.closeRound();
+      resumed.save('round-v1.json', saved);
+      final shot = after(4);
+      if (corrupt) {
+        shot['cards'][0]['face'] = 6;
+      } else {
+        shot['cards'][8]['marked'] = false;
+      }
+      expect(resumed.evaluate(shot)['complete'], isNot(true));
+    }
+  }, skip: !native);
+
+  test('an offline round restores its lightning counts and accepts old saves',
       () async {
     maps = await lightningMaps(12, 10);
     final first = engine();
@@ -692,10 +931,43 @@ globalThis.advise=message=>{
     next['tray'] = [pick['face']];
     next['undoFace'] = pick['face'];
     expect(first.evaluate(next)['steps'], 1);
+    const file = 'round-v1.json';
+    final saved = first.read(file);
+    final supply = maps['world']['supply'];
+    expect(jsonDecode(saved)['prior']['supply'], supply);
     first.close();
-    final restored = engine(cloud: false).evaluate(next);
-    expect(restored['steps'], 1);
-    expect(restored['cloudMap']['lightningAllowance'], 2);
+
+    // Inspect the restored session without exposing the template in the
+    // status object or fetching today's map during a resumed game.
+    for (final variant in ['current', 'legacy', 'damaged']) {
+      final runtime = PolicyRuntime({
+        ...sources,
+        'entry.mjs': sources['entry.mjs']! +
+            r'''
+import {PlayHint} from './screen_strategy.mjs';
+const original=PlayHint.prototype.advise;
+PlayHint.prototype.advise=function(...args){
+    const r=original.apply(this,args);
+    if(r)r.restoredSupply=this.session.supply??null;
+    return r;
+};
+''',
+      }, cache.parent);
+      addTearDown(runtime.close);
+      final log = jsonDecode(saved);
+      if (variant == 'legacy') log['prior'].remove('supply');
+      if (variant == 'damaged') {
+        log['prior']['supply']['lightning']['fixed'][0] = -1;
+      }
+      runtime.save(file, jsonEncode(log));
+      final result = runtime.evaluate(next);
+      expect(result['steps'], 1, reason: variant);
+      expect(result['cloudMap']['lightningAllowance'], 2);
+      expect(result['cloudMap'], isNot(contains('supply')));
+      expect(result['restoredSupply'], variant == 'current' ? supply : null,
+          reason: variant);
+      runtime.close();
+    }
   }, skip: !native);
 
   for (final kind in ['daily', 'world']) {

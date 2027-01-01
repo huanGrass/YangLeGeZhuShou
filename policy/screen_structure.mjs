@@ -195,6 +195,13 @@ export class Remaining {
         const grid=r.site;
         const [ox,oy]=r.slots?.[0]??[0,0];
         this.locate=grid??(c=>Math.round((c.x-ox)*8/s.pitch)+1024*Math.round((c.y-oy)*8/s.pitch));
+        if(this.template){
+            // For confirmation, count only observed picks. The projection
+            // below also prunes *estimated* holes and cannot prove that a
+            // repeated coordinate is down to its last layer.
+            this.unpicked=r.slots.filter((_,i)=>!r.taken.has(i) && i!==timer?.slot);
+            this.paidAt=(s.goldMap?.taken.length??0)+Number(!!timer);
+        }
         this.path=grid ? [...r.picks.map(site),...(timer ? [grid(timer)] : [])] : null;
         this.buckets=new Map();
         const graph=!s.complete && forecast(s,view,true);
@@ -218,6 +225,68 @@ export class Remaining {
             .map(c=>[this.locate(c),source.slots.get(s.token(c))]);
         this.changed=true;
         this.total=s.complete?this.shape.sequence.length:Math.max(this.shape.sequence.length,s.observation.v.active+s.cleared);
+    }
+    // A blind pile can move by just 1/8 of a tile. Require a single
+    // original occurrence and no neighbour inside the alignment margin.
+    // Distinguish a missing site (-1) from an ambiguous one (-2).
+    blindSlot(s,card){
+        if(!this.unpicked || !s.goldMap?.after || !card.blind || card.reserve)return -1;
+        let found=-1;
+        for(let i=0;i<this.unpicked.length;i++){
+            const [x,y,blind]=this.unpicked[i];
+            const d=Math.max(Math.abs(x-card.x),Math.abs(y-card.y))/s.pitch;
+            if(d>=.085)continue;
+            if(found>=0 || !blind || !(d<=.035))return -2;
+            found=i;
+        }
+        return found;
+    }
+    uniqueBlind(s,card,next){
+        const i=this.blindSlot(s,card);
+        return i>=0 && this.blindSlot(s,next)===i;
+    }
+    // Removing the corner of a bent pile at payout can leave two
+    // diagonally adjacent tops. Both ends and exactly one intervening
+    // corner must exist in order in the pre-payout layout.
+    blindTurn(s,card,next){
+        const a=this.blindSlot(s,card),b=this.blindSlot(s,next);
+        if(a<0 || b<=a)return false;
+        const [x,y]=this.unpicked[a],[u,v]=this.unpicked[b];
+        const step=d=>Math.abs(Math.abs(d)/s.pitch-.125)<.01;
+        if(!step(u-x) || !step(v-y))return false;
+        const across=this.blindSlot(s,{x:u,y,blind:true});
+        const down=this.blindSlot(s,{x,y:v,blind:true});
+        if(Math.min(across,down)!==-1)return false;
+        const mid=Math.max(across,down);
+        if(mid<=a || mid>=b)return false;
+        const taken=s.goldMap.taken;
+        for(let i=this.paidAt;i<taken.length;i++){
+            const c=taken[i];
+            if(!c.reserve && [a,mid,b].some(j=>{
+                const [x,y]=this.unpicked[j];
+                return Math.max(Math.abs(c.x-x),Math.abs(c.y-y))<.06*s.pitch;
+            }))return false;
+        }
+        return true;
+    }
+    // An upper bound. Reward removals may reduce it further, never add
+    // occurrences. Allow only unambiguously aligned, ordinary sites.
+    copiesAt(s,card){
+        if(!this.unpicked || card.blind || card.reserve || !s.goldMap?.after)return null;
+        const distance=(x,y)=>Math.max(Math.abs(x-card.x),Math.abs(y-card.y))/s.pitch;
+        let count=0;
+        for(const [x,y,blind] of this.unpicked){
+            const delta=distance(x,y);
+            if(delta>=.20)continue;
+            if(blind || delta>=.045)return null;
+            count++;
+        }
+        const taken=s.goldMap.taken;
+        for(let i=this.paidAt;i<taken.length;i++){
+            const c=taken[i];
+            if(!c.reserve && !c.blind && distance(c.x,c.y)<.06)count--;
+        }
+        return count>0 ? count : null;
     }
     observe(s,view,{v,index}){
         const m=s.base.memory, slots=new Map(), positions=new Map();

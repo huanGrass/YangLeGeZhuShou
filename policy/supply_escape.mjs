@@ -1,4 +1,4 @@
-import {frontier,drawFrontier} from './gold_frontier.mjs';
+import {frontier,drawFrontier,remainingDeck} from './gold_frontier.mjs';
 
 // Optimistic reachability of a handful of triples on ONE imaginary deal.
 // 1 is a witness, -1 exhausts the selected branches, 0 is a budget cutoff.
@@ -55,7 +55,7 @@ export function reachableTriples(world,greedy=false) {
 // Compare only the first moves the tray guard allows. Each candidate gets
 // the same hypothetical distribution of unknown faces and payout holes.
 // A successful search on a sample is a vote, never a verified route.
-export function compareExits(v,mem,result,scores) {
+export function compareExits(v,mem,result,scores,supply,cleared) {
     const {cards,tray,items,active,lastUndo}=v;
     const paid=mem.paid;
     if(active>66 || active<=12 || active%3 || items.revive || items.move_out ||
@@ -85,6 +85,11 @@ export function compareExits(v,mem,result,scores) {
     if(!picks.length) return;
     const indices=picks.map(i=>root.byToken.get(cards[i].id));
     const current=root.byToken.get(ref.id),votes=picks.map(()=>0);
+    // This last check only follows picks. With a shuffle still available
+    // after a payout, keep the existing broad stress test for that case.
+    // The earlier native comparison models the shuffle and its inventory.
+    if(spare && !items.shuffle && supply && !cards.some(c=>c.forecast))
+        root.deck=remainingDeck(active,seen,cleared,supply);
     const samples=18,need=paid?4:3;
     const margin=paid ? .22 : .18;
     let valid=0;

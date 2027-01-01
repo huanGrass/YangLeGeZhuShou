@@ -1,6 +1,7 @@
 // Paired offline games on verified templates. The simulator owns the deal
 // and the random streams. PlayHint sees geometry and one observation at a time.
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {setPriority} from 'node:os';
 import {resolve} from 'node:path';
@@ -12,6 +13,7 @@ import {snapshots} from './snapshot_trials.mjs';
 
 const json=path=>JSON.parse(readFileSync(path,'utf8'));
 const local=path=>pathToFileURL(resolve(path)).href;
+const fixtureHash=entry=>entry.quotas && createHash('sha256').update(JSON.stringify(entry)).digest('hex');
 const itemKeys=['move_out','revive','undo','shuffle'];
 function check(ok,issue){
     if(!ok)throw Error(issue);
@@ -24,13 +26,17 @@ async function main(){
         count:{type:'string'},seed:{type:'string'},out:{type:'string'},
         jobs:{type:'string',default:'1'},frames:{type:'boolean',default:false},
         review:{type:'string'},measure:{type:'boolean',default:false},snapshot:{type:'string'},mix:{type:'string'},
+        'without-supply':{type:'boolean',default:false},'discovery-order':{type:'boolean',default:false},
         'learn-at':{type:'string'},'history-from':{type:'string'},auto:{type:'boolean'},items:{type:'string'}
     }});
     const {maps,out,world,addon,policy}=values;
     if(values.snapshot!==undefined)check(['first','repeat','single','multi'].includes(values.snapshot) &&
-        !values.frames && !values.review && !(world && values.snapshot==='multi'),
-        '--snapshot first|repeat|single|multi excludes --frames and --review, multi requires ordinary maps');
+        !values.review && !(world && values.snapshot==='multi'),
+        '--snapshot first|repeat|single|multi excludes --review, multi requires ordinary maps');
     if(values.auto)check(values.snapshot,'--auto requires --snapshot');
+    if(values['discovery-order'])check(values.snapshot,'--discovery-order requires --snapshot');
+    if(values['without-supply'])check(!['first','repeat'].includes(values.snapshot),
+        '--without-supply requires a complete layout');
     if(values.items!==undefined){
         const keys=values.items==='none'?[]:values.items.split(',');
         check(new Set(keys).size===keys.length && keys.every(k=>itemKeys.includes(k)),
@@ -54,8 +60,11 @@ async function main(){
     const keys=values.keys.split(','),catalog=json(maps);
     check(keys.length===new Set(keys).size&&keys.every(key=>
         (world?/^[cg]\d+$/ : /^\d+$/).test(key)&&catalog[key]),'Unknown or duplicate layout');
-    if(world && values.snapshot==='single')check(keys.every(key=>key.startsWith('c')),
-        '--world --snapshot single requires color maps');
+    const fixtures=new Map();
+    for(const key of keys)if(catalog[key].quotas){
+        check(!values.mix,'--mix would replace the archive counts');
+        fixtures.set(key,fixtureHash(catalog[key]));
+    }
     const [count,seed,jobs]=[values.count,values.seed,values.jobs].map(Number);
     check([count,jobs,seed].every(Number.isSafeInteger)&&count>0&&count<=0xffffffff&&
         jobs>0&&jobs<=64&&seed>=0,
@@ -65,17 +74,23 @@ async function main(){
     check(needsNative===!!addon,needsNative?'Missing --addon for this policy':'Unexpected --addon for baseline');
     const results=Object.fromEntries(keys.map(key=>[key,Array(count)]));
     const start=Date.now(),workers=Math.min(jobs,count);
+    // A worker that finishes a short game can take the next deal without
+    // waiting for longer searches. Only the round index determines the seed.
+    const counters=new BigUint64Array(new SharedArrayBuffer(8*keys.length));
     let done=0;
     setPriority(0,10);
-    await Promise.all(Array.from({length:workers},(_,worker)=>new Promise((ok,fail)=>{
+    await Promise.all(Array.from({length:workers},()=>new Promise((ok,fail)=>{
         const task=new Worker(new URL(import.meta.url),{
-            workerData:{...values,keys,seed,count,worker,workers}
+            workerData:{...values,keys,seed,count,counters}
         });
         task.on('message',({key,round,result})=>{
             check(!results[key][round],'Duplicate trial');
             // Persist rule changes so compare.py can reject mismatched trials.
             if(values.items && values.items.length!==itemKeys.length)result.items=values.items;
             if(values.mix)result.mix=values.mix;
+            if(fixtures.has(key))result.fixture=fixtures.get(key);
+            if(values['without-supply'])result.withoutSupply=true;
+            if(values['discovery-order'])result.discoveryOrder=true;
             if(values.auto)result.auto=true;
             if(values.snapshot)result.snapshot=values.snapshot;
             results[key][round]=result;
@@ -94,24 +109,49 @@ async function main(){
     }
 }
 
-function daily(game,slots,mix){
+// Archive quotas describe the layout, not the shuffled faces. Discard the
+// original numbering exactly as the Dart decoder does. In particular, do
+// not use the random permutation chosen for the current deal.
+function quotas(plain,rotating=[]){
+    return Array.from({length:16},(_,i)=>{
+        const count=rotating.filter(f=>f===i+1).length;
+        return [count+plain.filter(f=>f===i+1).length,count];
+    }).filter(([n])=>n).sort(([a,b],[c,d])=>a-c||b-d);
+}
+
+// Round-robin triples preserve the original benchmark's deal order when
+// an archive describes a balanced distribution. No symbol IDs are supplied.
+function archiveGroups(pairs,size){
+    check(Array.isArray(pairs) && pairs.length>0 && pairs.length<=16 &&
+        pairs.every(([n,r])=>Number.isInteger(n)&&n>0&&n%3===0&&r===0) &&
+        pairs.reduce((a,[n])=>a+n,0)===size,'Invalid ordinary quotas');
+    const counts=pairs.map(([n])=>n).sort((a,b)=>b-a);
+    const groups=[];
+    for(let i=0;i<counts[0];i+=3)
+        for(let j=0;j<counts.length && counts[j]>i;j++)groups.push(j,j,j);
+    return groups;
+}
+
+function daily(game,fixture,mix){
     const {Game,geometry,random,shuffle}=game;
-    const kinds=mix==='balanced16'?16:15;
+    const slots=fixture.slots??fixture;
+    const kinds=fixture.quotas?.length??(mix==='balanced16'?16:15);
     if(mix==='uneven15')check(slots.length>=90,'Need two sets of triples for uneven15');
     const board=geometry(slots.map(s=>s.slice(0,2)));
     board.slots.forEach((s,i)=>s[2]=slots[i][3]===2);
     board.order.sort((a,b)=>board.slots[a][2]-board.slots[b][2]);
+    const groups=fixture.quotas?archiveGroups(fixture.quotas,slots.length):slots.map((_,i)=>{
+        const group=Math.floor(i/3);
+        return mix==='uneven15' && group>=12 && group<15 ? group-12 : group%kinds;
+    });
     return {
-        mode:'ordinary',template:board.slots,
+        mode:'ordinary',template:board.slots,supply:{quotas:quotas(groups.map(i=>i+1))},
         deal(id){
             const rng=random(id);
             const symbols=shuffle(Array.from({length:kinds},(_,i)=>i+1),rng);
             // Move one triple from each of three kinds to three others.
             // The random permutation chooses the affected kinds per deal.
-            const faces=shuffle(Array.from(slots,(_,i)=>{
-                const group=Math.floor(i/3);
-                return symbols[mix==='uneven15' && group>=12 && group<15 ? group-12 : group%kinds];
-            }),rng);
+            const faces=shuffle(groups.map(i=>symbols[i]),rng);
             const state=new Game(board,faces,true,id,'linked');
             if(workerData.items)for(const k of itemKeys)if(!workerData.items.includes(k))state.items[k]=0;
             return {
@@ -140,11 +180,20 @@ function special(game,rules,key,fixture){
     // GoldBoard pays at ten. Mirror the public aggregate from the cloud map.
     const lightningAllowance=rotating?undefined:base.concat(free).filter(f=>f===17).length-10;
     check(rotating||lightningAllowance>=0,'Insufficient lightning cards');
+    const supply={quotas:quotas(free,rotating?base:[])};
+    // archive.dart writes both the anonymous quotas and a deal pool for
+    // the simulator. Do not let a stale pool silently change the test.
+    if(fixture.quotas)check(JSON.stringify(fixture.quotas)===JSON.stringify(supply.quotas),
+        'Special archive counts disagree with the deal pool');
+    if(!rotating){
+        check(base.every(f=>!f||f===17),'Unexpected fixed symbol');
+        supply.lightning={fixed:base.flatMap((f,i)=>f?[i]:[]),random:free.filter(f=>f===17).length,goal:10};
+    }
     const order=slots.map((_,i)=>i).sort((i,j)=>slots[i][3]-slots[j][3]||
         slots[i][1]-slots[j][1]||slots[i][0]-slots[j][0]);
     const template=slots.map(([x,y,,kind],i)=>[x*10,y*10,kind===2,g.parents[i].map(p=>p.j)]);
     return {
-        mode:rotating?'color':'gold',template,colors,lightningAllowance,
+        mode:rotating?'color':'gold',template,colors,lightningAllowance,supply,
         deal(id){
             const rng=random(id),deck=shuffle(free.slice(),rng);
             const state=new GoldBoard(g,{
@@ -187,6 +236,7 @@ function special(game,rules,key,fixture){
                     return {pitch:80,tray:state.tray.map(i=>state.faces[i]),cards,items:{...state.left}};
                 },
                 get left(){return state.active;},
+                get totalGold(){return state.totalGold;},
                 get undoFace(){
                     return state.history.length?state.faces[state.history.at(-1)[0]]:null;
                 },
@@ -212,7 +262,7 @@ function special(game,rules,key,fixture){
 }
 
 async function simulate(){
-    const {maps,keys,world,game,policy,addon,frames,seed,count,worker,workers,review,measure}=workerData;
+    const {maps,keys,world,game,policy,addon,frames,seed,count,counters,review,measure}=workerData;
     const catalog=json(maps);
     const dailyRules=await import(local(game));
     const extra=world?await import(local(world)):null;
@@ -240,17 +290,22 @@ async function simulate(){
     const unmapped=snapshot==='first' || snapshot==='repeat';
     const {WorldPlan}=await import(local(resolve(policy,'screen_world.mjs')));
     const selection=review?await import(local(resolve(policy,'template_review.mjs'))):null;
-    for(const key of keys){
+    for(const [group,key] of keys.entries()){
         const layout=extra?special(dailyRules,extra,key,catalog[key]):daily(dailyRules,catalog[key],workerData.mix);
         const {template,mode,colors=[],lightningAllowance}=layout;
+        // Only the advisor's view changes. The game still deals exactly
+        // the same cards, including fixed timers and rotating slots.
+        const supply=workerData['without-supply'] ? undefined : layout.supply;
         const size=template.length;
         const rows=histories?.[key];
+        const fixture=fixtureHash(catalog[key]);
         if(snapshot==='repeat')check(Array.isArray(rows) && rows.length>0 &&
-            rows.every(r=>Number.isSafeInteger(r?.id) && r.history?.nodes?.length),
+            rows.every(r=>Number.isSafeInteger(r?.id) && r.history?.nodes?.length && r.fixture===fixture),
             'Missing first-deal records for '+key);
-        const reviewV1=review?{layout:selection.layoutKey(template,80),plan:review}:null;
+        const reviewV1=review?{layout:selection.layoutKey(template,80),plan:review}:catalog[key].reviewV1;
         check(size%3===0&&size>0,'Expected a full deck');
-        for(let j=worker;j<count;j+=workers){
+        const next=()=>Number(Atomics.add(counters,group,1n));
+        for(let j=next();j<count;j=next()){
             // Keep the first-board experiment on its own deal stream.
             const id=seed+j+Number(world?key.slice(1):key)*(unmapped && !world?8191:37403);
             check(Number.isSafeInteger(id),'Deal number out of range');
@@ -263,14 +318,15 @@ async function simulate(){
                 if(previous)check((previous.id>>>0)!==(id>>>0),'Need a separate first deal with saved history');
                 const at=limits?.[j%limits.length];
                 const result=snapshots(decide,sim,template,{
-                    kind,snapshot,measure,previous,at,rules:mode,colors,auto:workerData.auto
+                    kind,snapshot,measure,frames,previous,at,rules:mode,colors,auto:workerData.auto,
+                    lightningAllowance,supply,reviewV1,discoveryOrder:workerData['discovery-order']
                 });
                 if(unmapped)check(!checked,'Unexpected full-map review');
                 parentPort.postMessage({key,round:j,result:{id,...result,checked,changed}});
                 continue;
             }
             const round=new TemplateRound(template,80);
-            const history={round,original:{cloud:{mode,lightningAllowance},world:{colors}}};
+            const history={round,original:{cloud:{mode,lightningAllowance},world:{colors},supply}};
             if(reviewV1)history.original.cloud.reviewV1=reviewV1;
             let view=sim.observe();
             const hint=new PlayHint(view,history);
@@ -287,7 +343,7 @@ async function simulate(){
             checked=changed=0;
             const result={id,tape:[]};
             if(measure)result.times=[];
-            if(frames)Object.assign(result,{template,mode,colors,lightningAllowance,frames:[]});
+            if(frames)Object.assign(result,{template,mode,colors,lightningAllowance,supply,frames:[]});
             if(frames && reviewV1)result.reviewV1=reviewV1;
             while(sim.left){
                 check(result.tape.length<size+14,'Too many actions');

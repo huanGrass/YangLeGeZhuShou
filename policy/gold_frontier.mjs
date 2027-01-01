@@ -12,6 +12,61 @@ function shuffle(values, draw) {
     }
 }
 
+// At most 66 cards remain when comparing exits. Given the observed
+// counts, each allocation of the anonymous quotas has weight proportional
+// to 1 / product(unseen[f]!). That factorial range fits in a double.
+// Memoize by remaining quota slots, taking just one branch per equal size.
+export function remainingDeck(active, seen, cleared, supply) {
+    if (!supply || !cleared || active > 66 || supply.quotas.some(([,r]) => r)) return;
+    const sizes = supply.quotas.map(([n]) => n);
+    while (sizes.length < 16) sizes.push(0);
+    sizes.sort((a,b) => b-a);
+    const bolts = supply.lightning;
+    const gold = bolts ? bolts.fixed.length + bolts.random : 0;
+    const used = Array.from(seen, (count,i) => count + (cleared[i] ?? 0));
+    if (used[0] || used[17] > gold ||
+        sizes.reduce((a,b) => a+b, gold) !== cleared.reduce((a,b) => a+b, active)) return;
+    const order = Array.from({length:16}, (_,i) => i+1).sort((a,b) => used[b]-used[a]);
+    if (order.some((f,i) => used[f] > sizes[i])) return;
+    const weight = [1];
+    for (let n = 1; n <= active; ++n) weight[n] = weight[n-1]/n;
+    const memo = new Map([[0,{total:1}]]);
+    function build(i, mask) {
+        if (memo.has(mask)) return memo.get(mask);
+        const choices = [], f = order[i];
+        let total = 0, last = -1;
+        for (let j = 0; j < 16; ++j) {
+            const bit = 1 << j;
+            if (!(mask & bit) || last === sizes[j]) continue;
+            last = sizes[j];
+            const n = last - used[f];
+            if (n < 0) break;
+            if (n > active) continue;
+            const next = build(i+1, mask^bit);
+            if (!next.total) continue;
+            total += weight[n]*next.total;
+            choices.push({n,next,total});
+        }
+        const node = {choices,total};
+        memo.set(mask,node);
+        return node;
+    }
+    const root = build(0, (1 << 16)-1);
+    if (!root.total) return;
+    return draw => {
+        const bag = new Uint16Array(18);
+        bag[17] = gold - used[17];
+        let node = root;
+        for (const f of order) {
+            const x = draw()*node.total;
+            const step = node.choices.find(c => x < c.total) ?? node.choices.at(-1);
+            bag[f] = step.n;
+            node = step.next;
+        }
+        return bag;
+    };
+}
+
 // Geometry is the player's estimate after the random payout. Only the real
 // tray, recognized symbols, and visible legal actions constrain a sample.
 export function frontier(view, memory, remaining, spare=0) {
@@ -91,10 +146,14 @@ export function drawFrontier(root, sample, flat = false) {
     }
     // When only the residues modulo three are known, assign the spare
     // triples before permuting the bag. Never change the shared counts.
-    const counts = root.spare ? root.bag.slice() : root.bag;
+    let counts = root.bag;
     if (root.spare) {
         const draw = generator(Math.imul(sample + 432, 2654435761));
-        for (let n=0; n<root.spare; n+=3) counts[1+Math.floor(draw()*16)]+=3;
+        if (root.deck) counts = root.deck(draw);
+        else {
+            counts = root.bag.slice();
+            for (let n=0; n<root.spare; n+=3) counts[1+Math.floor(draw()*16)]+=3;
+        }
     }
     const bag = [];
     for (let f = 1; f < counts.length; f++) for (let n = 0; n < counts[f]; n++) bag.push(f);

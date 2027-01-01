@@ -1,3 +1,5 @@
+import {unseenLimits} from './cloud_map.mjs';
+
 // Verified templates only. After the last item, compare short escape
 // routes using the inventory implied by triples. Hidden positions have
 // no labels until a pick actually uncovers them in the search.
@@ -66,7 +68,7 @@ function colorPools(p, colors) {
 
 // Check the final recommendation independently of search scores, samples and
 // time limits. Even a perfect deal must allow a clear in the remaining clicks.
-export function verifyProbe(view, memory, result, scores, colors = null) {
+export function verifyProbe(view, memory, result, scores, colors = null, supply = null, cleared = []) {
     const {tray, cards, lastUndo} = view;
     if (!result.checked || result.routes || !result.risk || typeof result.action !== 'number' ||
         (tray.length !== 4 && tray.length !== 5) || memory.partial || memory.paid) return;
@@ -77,7 +79,8 @@ export function verifyProbe(view, memory, result, scores, colors = null) {
     const {bag, spare} = pools ?? p;
     // Only one target symbol is needed. Give it every unallocated triple,
     // but never use a single remaining copy twice, or swap the two pools.
-    const ordinary = bag.map(n => n + spare);
+    const limits = supply && !colors ? unseenLimits(view, cleared, supply) : null;
+    const ordinary = bag.map((n, f) => Math.min(n + spare, limits?.[f] ?? Infinity));
     const stock = nodes.map((_, i) => face[i] ? null :
         pools?.slots.has(i) ? pools.rotating : ordinary);
     function fits(i, f, previous = -1) {

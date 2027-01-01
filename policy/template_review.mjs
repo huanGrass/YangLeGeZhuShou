@@ -1,14 +1,15 @@
 import {branchPlans,ordinaryPlans,profiles,twinPlans} from './review_profiles.mjs';
 import {knownClears} from './tray_routes.mjs';
+import {unseenLimits} from './cloud_map.mjs';
 
 // Compare visible first picks on the same possible continuations.
-// A template carries geometry only. Never pass frame pixels, cloud IDs,
-// unobserved faces or the locations of covered lightning timers.
+// Geometry and anonymous supply constraints are distinct from observed
+// faces. A fixed timer in the archive is never a selectable card.
 const layouts=new WeakMap(), recent=new WeakMap(), pileTypes=new WeakMap();
-const plans=new WeakMap(), lastMoveReviews=new WeakMap();
+const plans=new WeakMap(), lastMoveReviews=new WeakMap(), trayReviews=new WeakMap();
 // Layout and word offsets mirror native/mapped/engine.hpp. The state holds
 // up to six reserve entries after the board, regardless of its size.
-const maxSlots=320, header=64, present=256, rotating=512, selectable=1024;
+const maxSlots=320, routeStart=246, header=64, present=256, rotating=512, selectable=1024;
 // Give items separate codes. A reserve card may already have a negative ID.
 const items=['revive','move_out','undo','shuffle'], itemBase=-101;
 
@@ -192,17 +193,24 @@ export function needsReview(v,active){
     return true;
 }
 
-function geometry(slots,pitch,interlocked){
+function geometry(slots,pitch,interlocked,supply){
     const cached=layouts.get(slots);
-    if(cached?.pitch===pitch && cached.interlocked===interlocked)return cached.data;
+    if(cached?.pitch===pitch && cached.interlocked===interlocked && cached.supply===supply)return cached.data;
     const scale=interlocked?fittedPitch(slots,pitch):pitch;
     const [x,y]=slots[0],words=[slots.length];
     for(const [u,v,blind,above] of slots){
         words.push(Math.round((u-x)*8/scale),Math.round((v-y)*8/scale),
             Number(blind),above.length,...above);
     }
+    if(supply){
+        const {quotas,lightning}=supply;
+        const fixed=lightning?.fixed??[];
+        words.push(quotas.length,lightning?.random??0,fixed.length);
+        for(const [total,change] of quotas)words.push(total,change);
+        words.push(...fixed);
+    }
     const data=new Int32Array(words);
-    layouts.set(slots,{pitch,interlocked,data});
+    layouts.set(slots,{pitch,interlocked,supply,data});
     return data;
 }
 
@@ -227,31 +235,61 @@ function slidesAfterPick(session,i){
     return Math.abs(Math.max(dx,dy)-1/8)<.02 && Math.min(dx,dy)<.02;
 }
 
+// Some blind piles end with two cards at exactly the same coordinates.
+// If the next face repeats, the tray alone cannot distinguish this pick
+// from an identical reserve top. Prefer a visible change of the same face.
+function stationaryAlternative(session,v,pick,eligible){
+    if(!session.mappedOrdinary || !session.round?.slots)return pick;
+    const {slots,shape,live}=session.base.memory;
+    const i=slots.get(pick),layout=session.round.slots,a=layout[i];
+    if(!a?.[2] || !live[i] || shape.children[i].length!==1)return pick;
+    const [j]=shape.children[i],b=layout[j];
+    if(!b?.[2] || !live[j] || a[0]!==b[0] || a[1]!==b[1] ||
+       !b[3].includes(i) || b[3].some(k=>k!==i && live[k]))return pick;
+    const top=v.cards.find(c=>c.id===pick && c.ready && c.blind && !c.reserve && !c.forecast);
+    if(!top?.face)return pick;
+    const same=v.cards.filter(c=>c.ready && !c.forecast && c.face===top.face);
+    if(!same.some(c=>c.reserve) ||
+       unseenLimits(v,session.totals,session.supply)?.[top.face]===0)return pick;
+    const board=same.find(c=>!c.reserve && !c.blind && eligible(c));
+    if(board)return board.id;
+    const reserve=same.find(c=>c.reserve && eligible(c) && !v.cards.some(lower=>
+        lower.reserve && !lower.ready && lower.parents?.includes(c.id) &&
+        (!lower.face || lower.face===top.face)));
+    return reserve?.id??pick;
+}
+
 export function preferVisibleMatch(session,v,{action:pick,checked,routes,hidden}){
     // A tray guard can itself select the reserve. Apply this tie-break
     // to the final recommendation, preserving the verified route quality.
+    if(typeof pick!=='number' || session.replayingPick || session.legacyBatch)return pick;
+    if(checked && (hidden==null || routes?.get(pick)!==hidden))return pick;
+    const eligible=c=>c.id!==v.lastUndo && (!checked || routes.get(c.id)===hidden);
+    if(pick>=0)return stationaryAlternative(session,v,pick,eligible);
     const opening=session.useOpeningSearch && session.mode==='ordinary' &&
         !session.activeGold && !session.complete && !session.remaining;
-    if(typeof pick!=='number' || pick>=0 || !(session.mappedOrdinary || opening) ||
-       session.replayingPick || session.legacyBatch)return pick;
-    if(checked && (hidden==null || routes?.get(pick)!==hidden))return pick;
+    const paid=session.activeGold && session.remaining?.template;
+    // Once at most one rotating tile remains, even a clear cannot
+    // redistribute any faces. The ordinary tie-break is safe again.
+    if(!(session.mappedOrdinary || opening || paid ||
+         (session.mappedColor && session.world.colors.remaining<=1)))return pick;
     const top=v.cards.find(c=>c.id===pick && c.ready && c.reserve && !c.forecast);
     if(!top?.face || !v.cards.some(c=>c.reserve && !c.ready && !c.forecast && c.face===top.face &&
         c.parents?.length===1 && c.parents[0]===pick))return pick;
-    // Without a template two identical reserve tops can look stationary
-    // even when the tray changes. Leave both copies available, and take a
-    // matching board tile first. Confirmation still needs a unique source.
-    if(opening){
+    // The depth of a stack is uncertain without a template or after
+    // payout holes. A repeated reserve top can look like a stationary
+    // board pick. Take the board copy first and keep both reserve copies.
+    if(opening || paid){
         const other=v.cards.find(c=>c.ready && !c.reserve && !c.forecast &&
-            c.id!==v.lastUndo && c.face===top.face && (!checked || routes.get(c.id)===hidden));
+            c.face===top.face && eligible(c));
         return other?.id??pick;
     }
     const {slots,shape,live}=session.base.memory;
     let best=Infinity,choice=pick;
     for(const c of v.cards){
-        if(!c.ready || !c.blind || c.reserve || c.forecast || c.id===v.lastUndo || c.face!==top.face)continue;
+        if(!c.ready || !c.blind || c.reserve || c.forecast || c.face!==top.face || !eligible(c))continue;
         const i=slots.get(c.id);
-        if(!live[i] || (checked && routes.get(c.id)!==hidden))continue;
+        if(!live[i])continue;
         const rank=!shape.children[i].length?i:slidesAfterPick(session,i)?i+live.length:Infinity;
         if(rank<best){
             best=rank;
@@ -284,7 +322,27 @@ export function reviewLastMove(session,v,pick,report){
     return next;
 }
 
+// Keep the layout's advice, including its last-transfer review, as the
+// reference. The native pass also checks routes through covered tiles.
+export function reviewTray(session,v,pick,report){
+    if(pick==null || pick==='revive' || pick==='shuffle')return pick;
+    if(!session.mappedOrdinary && !session.mappedColor && !session.remaining?.template)return pick;
+    const route=typeof pick==='number' && v.tray.length>=4 && v.tray.length<=6 &&
+        v.active>=36 && v.active<=(session.mappedOrdinary?routeStart:204);
+    if(!route && !needsReview(v,v.active))return pick;
+    const next=reviewPosition(session,v,pick,false,true,null);
+    if(next!==pick && report){
+        delete report.scores;
+        delete report.prefix;
+    }
+    return next;
+}
+
 export function review(session,v,pick,lastMove=false,report=null){
+    return reviewPosition(session,v,pick,lastMove,false,report);
+}
+
+function reviewPosition(session,v,pick,lastMove,crowded,report){
     const solver=globalThis.templatePick;
     if(typeof solver!=='function'||session.replayingPick||session.legacyBatch||
        pick==null||pick==='revive'||v.tray.length>=7)return pick;
@@ -307,7 +365,7 @@ export function review(session,v,pick,lastMove=false,report=null){
     // after both transfers. Do not run a second solver to find this out.
     const pressure=plan==='pressure'||plan==='pressureFast'||(!v.items.revive && (plan==='late'||
         (plan==='rescue' && (typeof pick!=='number'||!v.items.move_out))));
-    const interlocked=lastMove||plan==='twin'||(plan==='opening' && active>165)||
+    const interlocked=crowded||lastMove||plan==='twin'||(plan==='opening' && active>165)||
         (pressure && needsReview(v,active));
     // The native review checks the remaining items and actual tray routes.
     // Keep the ordinary late-shuffle rule independent of this layout.
@@ -318,9 +376,17 @@ export function review(session,v,pick,lastMove=false,report=null){
     const m=session.base.memory,state=new Int32Array(header+maxSlots+6);
     state[0]=session.mappedColor?1:paid||lightning?2:0;
     state[57]=v.collected??0;
-    state[59]=lastMove?2:interlocked?1:branches?.pairedCover?4:branches?3:0;
+    if(lightning)state[61]=session.goldPolicy?.expired??0;
+    // Keep a short list when comparing clears from the start of a
+    // regular game. The wider search follows a dedicated opening or
+    // an initial phase above the ordinary route-review threshold.
+    if(crowded && session.mappedOrdinary){
+        if(plan==='twin')state[62]=2;
+        else if(plan!=='branches' && (plan==='opening' || slots.length>routeStart))state[62]=1;
+    }
+    state[59]=crowded?5:lastMove?2:interlocked?1:branches?.pairedCover?4:branches?3:0;
     // Keep word 59 unchanged so older reviewers still run the full search.
-    if(plan==='pressureFast' && interlocked && !lastMove)state[60]=1;
+    if(plan==='pressureFast' && state[59]===1)state[60]=1;
     state[1]=active;
     state[3]=Number(!!paid);
     for(let k=0;k<items.length;k++)if(v.items[items[k]])state[4]|=1<<k;
@@ -391,8 +457,8 @@ export function review(session,v,pick,lastMove=false,report=null){
     state[8]=idOf(v.lastUndo);
 
     // A pressure decision changes only this request, never the layout.
-    const cache=lastMove?lastMoveReviews:recent;
-    const layout=geometry(slots,session.pitch,fitted),last=cache.get(session);
+    const cache=crowded?trayReviews:lastMove?lastMoveReviews:recent;
+    const layout=geometry(slots,session.pitch,fitted,session.supply),last=cache.get(session);
     const same=last?.layout===layout&&state.every((value,i)=>value===last.state[i]);
     // Cache by template slot. A later scan of the same state may enumerate
     // visible cards in a different order, or omit a buried observation.

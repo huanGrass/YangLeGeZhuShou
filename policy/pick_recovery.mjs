@@ -180,6 +180,104 @@ export function singleBoardSource(game,input,pending){
     return {frame,card:{value,index:game.frame.view.cards.indexOf(value)},hand:input.tray};
 }
 
+// Once the reward has broken the slot mapping, an unchanged public
+// position must agree even on covered faces and measured stack edges.
+function sameSurface(old,input,pitch){
+    if(old.cards.length!==input.cards.length)return false;
+    const index=[],used=new Set();
+    for(const c of old.cards){
+        if(c.gold || c.marked)return false;
+        let match=-1;
+        for(const [i,t] of input.cards.entries()){
+            if(c.parents.length!==t.parents.length || !stationary(c,t,pitch))continue;
+            if(match!==-1 || used.has(i) || t.gold || t.marked ||
+               c.rim?.dx!==t.rim?.dx ||
+               JSON.stringify(c.stack?.path)!==JSON.stringify(t.stack?.path))return false;
+            match=i;
+        }
+        if(match<0)return false;
+        index.push(match);
+        used.add(match);
+    }
+    // The detector may number the same cards in a different order.
+    return old.cards.every((c,i)=>c.parents.every(p=>
+        input.cards[index[i]].parents.includes(index[p])));
+}
+
+// A payout can leave two equal faces directly above one another. Use
+// the original template only to exclude impossible stationary sources.
+// No assigned layer, suggested target or estimated hole proves a pick.
+export function paidBoardSource(game,input){
+    const s=game.session,r=s.remaining,old=game.frame?.view;
+    if(!old || !game.paid || !r?.template || !s.activeGold || game.simulating ||
+       input.confirmPick!=null || input.spent?.length || input.returned ||
+       input.pendingShuffle || input.reviveUncertain || input.inferredRevival ||
+       input.repeatTray || input.colorFaces?.length || old.tray.length>=7 ||
+       Math.abs(input.pitch-s.pitch)>4 ||
+       !old.items || Object.keys(old.items).some(k=>!!old.items[k]!==!!input.items[k]))return null;
+    const before=tops(old),after=tops(input);
+    if(before.length!==after.length || before.length<2)return null;
+    let accounted=old.cards.length+old.tray.length;
+    for(const col of s.columns.values())accounted+=Math.max(0,col.length-1);
+    const remaining=r.total-s.cleared;
+    if(accounted>remaining)return null;
+    const rest=new Set(after),possible=[];
+    for(const c of before){
+        const peers=after.filter(t=>stationary(c,t,s.pitch));
+        if(peers.length!==1 || !rest.delete(peers[0]) ||
+           c.marked || c.gold || peers[0].marked || peers[0].gold)return null;
+        if(!same(insert(old.tray,c.face),input.tray))continue;
+        if(c.blind && r.uniqueBlind(s,c,peers[0]))continue;
+        if(c.blind || c.stack || c.rim || peers[0].stack || peers[0].rim)return null;
+        if(c.reserve){
+            // Two transfers can supply at most two cards per column.
+            // A confirmed earlier pick (excluding undos) leaves at most
+            // one, even when the payout discarded the reserve history.
+            const column=Math.round(c.x/s.pitch),stack=s.columns.get(column);
+            if(s.items.move_out || s.items.revive ||
+               (stack?.length===1 && stack[0]?.face===c.face &&
+                s.goldMap?.taken.some(t=>t.reserve && Math.abs(t.x-c.x)<.035*s.pitch &&
+                    Math.round(t.x/s.pitch)===column)) ||
+               (stack?.length===2 && stack[0]?.face && stack[0].face!==c.face))continue;
+        }else{
+            const count=r.copiesAt(s,c);
+            if(count==null)return null;
+            if(count===1)continue;
+            if(accounted===remaining)return null;
+        }
+        possible.push(c);
+    }
+    if(possible.length>1 && !game.unplaced &&
+       possible.every(c=>!c.reserve && c.face===possible[0].face) &&
+       sameSurface(old,input,s.pitch)){
+        // The tray and all public cards agree whichever of these board
+        // sites supplied the face. Do not commit a location, remove a
+        // blocker or learn a path. Keep both possibilities in the bound.
+        const frame=game.project(input);
+        if(frame)return {frame,faceOnly:possible[0].face};
+    }
+    if(possible.length!==1)return null;
+    const value=possible[0];
+    if(value.reserve){
+        const stack=s.columns.get(Math.round(value.x/s.pitch));
+        if(stack?.length!==2 || stack[0]?.face!==value.face || stack[1]?.face!==value.face)return null;
+    }
+    const frame=game.project(input,value);
+    return frame ? {frame,card:{value,index:old.cards.indexOf(value)},hand:input.tray} : null;
+}
+
+export function undoUnplaced(game,input){
+    const before=game.unplaced,old=game.frame?.view,s=game.session;
+    if(!before || !old || !game.paid || !s.remaining?.template ||
+       !s.items.undo || input.spent?.length!==1 || input.spent[0]!=='undo' ||
+       input.pendingShuffle || input.reviveUncertain || input.inferredRevival ||
+       input.confirmPick!=null || input.returned || Math.abs(input.pitch-s.pitch)>4 ||
+       !same(before.tray,input.tray) || old.tray.length!==input.tray.length+1 ||
+       !sameSurface(before,input,s.pitch) || !sameSurface(old,input,s.pitch))return null;
+    const frame=game.project(input);
+    return frame ? {frame,item:'undo',undoUnplaced:true} : null;
+}
+
 // Two identical picks at one site are indistinguishable from picks at two
 // separate sites unless an exact layout can rule out every alternative.
 // Re-project both layers from scratch, including during checkpoint replay.

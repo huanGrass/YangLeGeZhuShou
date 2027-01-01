@@ -30,6 +30,30 @@ function clears(faces,n,draws,bag,fixed) {
     return value;
 }
 
+// A single [3,3] quota means that one symbol lives entirely on rotating
+// slots. Its screen number is unknown until we have seen either the full
+// regular palette or every rotating symbol and just one is missing from
+// the regular palette. A picked, returned or stored copy is still frozen.
+function exclusiveSymbol(quotas,seen,regular,kinds){
+    if(quotas?.length!==16)return 0;
+    let rotating=0,exclusive=0;
+    for(const [all,marked] of quotas){
+        if(!marked)continue;
+        if(marked!==3)return 0;
+        rotating++;
+        if(marked===all)exclusive++;
+    }
+    if(exclusive!==1)return 0;
+    let count=0,face=0;
+    for(let f=1;f<=16;f++)if(seen&(1<<f)){
+        count++;
+        if(regular[f])continue;
+        if(face)return 0;
+        face=f;
+    }
+    return count<=rotating && (kinds===15 || count===rotating) ? face : 0;
+}
+
 export class ColorPlan {
     constructor(known=[],fromCloud=false) {
         this.known=new Set(known);
@@ -131,23 +155,32 @@ export class ColorPlan {
     // clear. Try to take it while there are still redraws to find its
     // partners. Subtract every frozen copy, including returns and reserve
     // tiles, before counting distinct regular symbols.
-    rotatingPriority(v,cleared){
-        if(!this.complete || this.remaining<=3)return null;
+    rotatingPriority(v,cleared,supply,memory){
+        if(!this.complete || this.remaining<2)return null;
         const regular=new Int16Array(cleared);
         const held=new Uint8Array(18),ready=new Uint8Array(18);
+        let seen=this.shown,open=0;
         for(const f of v.tray){regular[f]++;held[f]++;}
         for(const c of v.cards){
             if(!c.face)continue;
             if(c.ready)ready[c.face]++;
-            if(!this.rotating(c))regular[c.face]++;
+            if(this.rotating(c)){
+                seen|=1<<c.face;
+                if(c.ready)open++;
+            }else regular[c.face]++;
         }
         let kinds=0;
         for(let f=1;f<=16;f++){
             regular[f]-=this.taken[f];
             if(regular[f]<0)return null;
             if(regular[f])kinds++;
+            if(this.taken[f])seen|=1<<f;
         }
-        if(kinds!==15)return null;
+        if(supply && memory && v.active>=15){
+            const f=exclusiveSymbol(supply.quotas,seen,regular,kinds);
+            if(f)return this.exclusivePriority(v,memory,f,held[f],ready[f],open);
+        }
+        if(kinds!==15 || this.remaining<=3)return null;
         const priority=[];
         for(const [i,c] of v.cards.entries()){
             const f=c.face;
@@ -155,6 +188,35 @@ export class ColorPlan {
             const need=3-held[f];
             if(ready[f]>=need && v.tray.length+need<=7)continue;
             priority[i]=22;
+        }
+        return priority.length ? priority : null;
+    }
+    // Once the exclusive symbol is identified, keep several redraw sites
+    // open. Give its current blockers more weight while the face is still
+    // visible. This only affects ranking, never a claim of a known clear.
+    exclusivePriority(v,{shape,live,slots},f,held,ready,open){
+        if(this.taken[f]===3)return null;
+        const waiting=new Set(),covers=new Uint16Array(live.length);
+        for(const c of v.cards)if(c.face===f && this.rotating(c) && !c.ready)
+            waiting.add(slots.get(c.id));
+        for(let i=0;i<live.length;i++)if(live[i])
+            for(const j of shape.below[i])covers[j]++;
+        const reachable=held+ready>=3 && v.tray.length+3-held<=7;
+        const take=held===2 || reachable ? 0 : this.taken[f] ? 150 : 105;
+        const wait=open>5 ? 0 : (held?6:5)*Math.min(1,Math.max(0,(v.active-32)/77));
+        const priority=[];
+        for(const [i,c] of v.cards.entries()){
+            if(c.reserve)continue;
+            const k=slots.get(c.id);
+            let score=0;
+            if(live[k])for(const j of shape.below[k]){
+                if(!live[j] || !this.known.has(j) || this.fixed.has(j))continue;
+                score+=waiting.has(j) ? (this.taken[f]?24:12)/Math.pow(covers[j],1.1) :
+                    3/Math.pow(covers[j]+.3,1.45);
+            }
+            score=Math.fround(score);
+            if(this.rotating(c))score+=c.face!==f ? -wait : c.ready ? take : 0;
+            if(score)priority[i]=score;
         }
         return priority.length ? priority : null;
     }

@@ -13,6 +13,10 @@ endif()
 add_library(tiles SHARED strategy.cpp vision.cpp advisor.cpp)
 target_link_libraries(tiles PRIVATE tile_js)
 if(ANDROID)
+  # A single fused operation can change which close alternative survives
+  # a rollout. Match the separate multiply and add used by the x64 build.
+  # Limit the flag to the hint engine, leaving recognition and JS alone.
+  set_property(SOURCE advisor.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   target_sources(tiles PRIVATE android_scan.cpp)
   target_link_libraries(tiles PRIVATE m)
 endif()

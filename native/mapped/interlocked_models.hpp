@@ -15,11 +15,16 @@ struct PolicyInputs {
 // enabled, is applied to the input of the next affine transformation.
 template <int I, int O> struct Layer {
     float w[I][O], b[O];
-    void apply(const float* x, float* y, bool relu = true, int begin = 0, int last = I) const {
+    // Input and output are separate buffers, including the split layers.
+    void apply(const float* x, float* __restrict y, bool relu = true, int begin = 0, int last = I) const {
         if (!begin) std::copy(b, b + O, y);
         for (int i = begin; i < last; i++) {
             float v = x[i - begin];
-            if (relu ? v <= 0 : v == 0) continue;
+            if constexpr (O <= 32) {
+                if (relu) v = std::max(0.f, v);
+            } else if (relu ? v <= 0 : v == 0) {
+                continue;
+            }
             for (int j = 0; j < O; j++) y[j] += v * w[i][j];
         }
     }

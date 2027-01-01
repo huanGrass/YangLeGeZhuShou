@@ -94,10 +94,11 @@ List<List<Object>> _geometry(List slots, bool compact) {
   return layout;
 }
 
-// Preserve paired initial and rotating quotas in the archive. Their order
-// does not correspond to the local recognizer's discovery order.
-void _checkQuotas(dynamic quotas, int nonLightning, int rotating) {
+// Keep a multiset of (initial, rotating) counts. The recognizer numbers
+// symbols in discovery order, independently of the archive palette.
+List<List<int>> _quotas(dynamic quotas, int nonLightning, int rotating) {
   _check(quotas is List && quotas.length <= 16);
+  final result = <List<int>>[];
   for (final pair in quotas) {
     _check(pair is List &&
         pair.length == 2 &&
@@ -110,8 +111,12 @@ void _checkQuotas(dynamic quotas, int nonLightning, int rotating) {
         pair[1] <= pair[0]);
     nonLightning -= pair[0] as int;
     rotating -= pair[1] as int;
+    if (pair[0] > 0) result.add([pair[0], pair[1]]);
   }
   _check(nonLightning == 0 && rotating == 0);
+  result.sort(
+      (a, b) => a[0] == b[0] ? a[1].compareTo(b[1]) : a[0].compareTo(b[0]));
+  return result;
 }
 
 Map<String, dynamic> _validate(Map data, {int? legacyLevel}) {
@@ -151,8 +156,9 @@ Map<String, dynamic> _validate(Map data, {int? legacyLevel}) {
   final gold = random + bolts.length;
   _check(gold % 3 == 0 &&
       (gold > 0 ? goal > 0 && goal <= gold && colors.isEmpty : goal == 0));
+  final List<List<int>> quotas;
   if (compact) {
-    _checkQuotas(data['quotas'], layout.length - gold, colors.length);
+    quotas = _quotas(data['quotas'], layout.length - gold, colors.length);
   } else {
     final counts = data['counts'] as Map, pool = data['colorPool'] as Map;
     _check(_total(counts, maxFace: 17) == layout.length &&
@@ -160,6 +166,9 @@ Map<String, dynamic> _validate(Map data, {int? legacyLevel}) {
         _total(pool, maxFace: 16) == colors.length &&
         pool.keys.every((k) => pool[k] <= (counts[k] ?? 0)) &&
         gold == (counts['17'] ?? 0));
+    quotas = _quotas([
+      for (var i = 1; i <= 16; i++) [counts['$i'] ?? 0, pool['$i'] ?? 0]
+    ], layout.length - gold, colors.length);
   }
   final mode = gold > 0
       ? 'gold'
@@ -190,7 +199,11 @@ Map<String, dynamic> _validate(Map data, {int? legacyLevel}) {
         (review['layout'] as String).length <= 26 &&
         plans.contains(review['plan']))
       'reviewV1': {'layout': review['layout'], 'plan': review['plan']},
-    // Keep the fixed positions and the undealt pool out of the planner.
+    'supply': {
+      'quotas': quotas,
+      if (gold > 0)
+        'lightning': {'fixed': bolts, 'random': random, 'goal': goal},
+    },
     if (gold > 0) 'lightningAllowance': gold - goal,
   };
 }

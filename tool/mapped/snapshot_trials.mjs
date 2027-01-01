@@ -25,12 +25,24 @@ function storage(modules,cloud,files){
     };
 }
 
-export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at,rules,colors=[],auto}){
+export function snapshots(decide,sim,template,{kind,snapshot,measure,frames,previous,at,rules,colors=[],auto,
+                                               lightningAllowance,supply,reviewV1,discoveryOrder}){
     const matched=snapshot==='single'||snapshot==='multi',multiStep=snapshot==='multi';
     const layout=template.map(([x,y,blind,ps])=>[x/10,y/10,blind,ps]);
     const empty={mode:'ordinary',layout:[],colors:[]};
-    const cloud=matched?{date:'2000-01-01',daily:empty,world:empty,[kind]:{mode:rules,colors,layout}}:null;
+    const cloud=matched?{date:'2000-01-01',daily:empty,world:empty,
+        [kind]:{mode:rules,colors,layout,lightningAllowance,supply,reviewV1}}:null;
     const seenFaces=new Set();
+    // A recognizer assigns local numbers as it encounters symbols.
+    // Relabel only the observation. The deal, its shuffle stream and
+    // the simulator's original action indexes remain untouched.
+    const ids=discoveryOrder?new Uint8Array(17):null;
+    let nextId=1;
+    function local(f){
+        if(!ids || !f || f===17)return f;
+        assert(Number.isInteger(f) && f>=1 && f<=16);
+        return ids[f] ||= nextId++;
+    }
     const modules=globalThis.host;
     const files=new Map(),result={tape:[],prompts:0,groups:0};
     if(previous){
@@ -43,6 +55,7 @@ export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at
         result.historyHash=createHash('sha256').update(record).digest('hex');
         Object.assign(result,{previous:previous.id,learnedAt:previous.learnedAt,known:data.nodes.length});
     }
+    if(frames)Object.assign(result,{mode:rules,cloud,initialFiles:Object.fromEntries(files),frames:[]});
     globalThis.host=storage(modules,cloud,files);
     if(measure)result.times=[];
     let spent=[],previousCount=0;
@@ -51,16 +64,28 @@ export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at
             assert(result.tape.length<template.length+20);
             const raw=sim.observe();
             const input=structuredClone(raw);
+            if(ids)input.tray=input.tray.map(local);
             for(const card of input.cards){
                 delete card.slot;
+                if(ids)card.face=local(card.face);
                 if(matched && card.marked)seenFaces.add(card.face);
             }
             input.items=Object.fromEntries(Object.entries(input.items).map(([key,v])=>[key,!!v]));
             Object.assign(input,{rules:auto?'auto':rules,multiStep,colorFaces:[...seenFaces].sort((a,b)=>a-b),
-                spent,undoFace:sim.undoFace});
+                spent,undoFace:local(sim.undoFace)});
+            // Save the host input before the confirmation code can annotate
+            // it. Never pass a simulated slot ID or the expected action back.
+            const view=frames?structuredClone(input):null;
             const start=measure?performance.now():0;
             const hint=decide(input);
             if(measure)result.times.push(Math.round((performance.now()-start)*1000));
+            if(frames){
+                const expected={};
+                for(const field of ['index','item','multiPick','expectedSteps','cleared','profile','complete',
+                                    'outOfSync','awaitingMove','paid','collected','colorKnown','prior','issue'])
+                    expected[field]=hint[field]??null;
+                result.frames.push({view,expected:structuredClone(expected)});
+            }
             if(hint.expectedSteps){
                 assert.equal(hint.expectedSteps,previousCount,'Incorrect predicted prefix');
                 result.expectedMatches=(result.expectedMatches??0)+1;
@@ -73,8 +98,17 @@ export function snapshots(decide,sim,template,{kind,snapshot,measure,previous,at
                 result.unconfirmed=true;
                 break;
             }
-            assert(!hint.issue && hint.learning && !!hint.complete===matched);
-            assert.equal(hint.cloudMap?.kind,matched?kind:undefined);
+            // A confirmed payout switches to a partial projection of the
+            // initial layout. No opened slot IDs survive that transition.
+            const initial=matched && !result.bonus;
+            assert(!hint.issue && hint.learning && !!hint.complete===initial);
+            assert.equal(hint.cloudMap?.kind,initial?kind:undefined);
+            if(matched && rules==='gold'){
+                assert.equal(hint.profile,'gold');
+                assert.equal(hint.paid,!!result.bonus);
+                assert.equal(hint.collected,sim.totalGold,'Incorrect lightning count');
+                if(initial)assert.equal(hint.cloudMap.lightningAllowance,lightningAllowance);
+            }
             if(matched && rules==='color'){
                 assert.equal(hint.profile,'color');
                 assert.equal(hint.colorKnown,colors.length);

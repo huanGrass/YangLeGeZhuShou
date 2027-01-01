@@ -14,6 +14,10 @@ void main() {
     if (files.isEmpty) {
       throw ArgumentError('Set TILE_FRAMES to the benchmark --frames output.');
     }
-    verify.main([env['TILE_POLICY'] ?? 'policy', ...files]);
+    verify.main([
+      if (env['TILE_RESTART'] == '1') '--restart',
+      env['TILE_POLICY'] ?? 'policy',
+      ...files
+    ]);
   }, timeout: const Timeout(Duration(hours: 1)));
 }

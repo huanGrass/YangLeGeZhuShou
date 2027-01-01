@@ -1,7 +1,7 @@
 // Synthetic blocking graphs exercise the trigger without shipping any daily deal.
 import assert from 'node:assert/strict';
 import {prepareShape} from '../../policy/gold_open_play.mjs';
-import {interlockedPiles,layoutKey,ordinaryPlan,plansFor,review} from '../../policy/template_review.mjs';
+import {interlockedPiles,layoutKey,ordinaryPlan,plansFor,review,reviewTray} from '../../policy/template_review.mjs';
 import {describe} from './calibrate.mjs';
 
 function layout(groups,{blind=false,joined=false,levels=22,width=3}={}){
@@ -241,6 +241,26 @@ function checkBranches(){
 try {
     checkBranches();
     checkPairs();
+    // Only a crowded tray gets a layout-specific comparison. Reusing
+    // the geometry after a plan override must not reuse the prior mode.
+    for(const [shape,plan,mode] of [
+        [deep,'twin',2],[deep,'opening',1],[deep,'regular',0],
+        [layout(3,{levels:27}),'regular',0],[layout(3,{levels:28}),'regular',1],
+        [towers(),'branches',0],[coveredPairs(),'branches',0],
+    ]){
+        const s=synthetic(shape,80),requests=[];
+        s.reviewV1={layout:layoutKey(s.round.slots,80),plan};
+        assert.equal(ordinaryPlan(s),plan);
+        globalThis.templatePick=(_,state)=>{
+            const words=new Int32Array(state);
+            requests.push([words[59],words[62]]);
+            return -1;
+        };
+        assert.equal(reviewTray(s,view,11),11);
+        assert.equal(reviewTray(s,{...view,active:150},11),11);
+        assert.equal(reviewTray(s,view,11),11);
+        assert.deepEqual(requests,[[5,mode],[5,mode],[5,mode]]);
+    }
     for(const plan of ['twin','opening','regular','late','pressure','pressureFast','rescue','branches','invalid']){
         const session=synthetic(deep,82);
         session.reviewV1={layout:layoutKey(session.round.slots,80),plan};

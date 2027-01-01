@@ -30,6 +30,59 @@ function fit(map,view,visible) {
     return round;
 }
 
+// Recheck optional metadata here too. A checkpoint may predate this field,
+// come from an older client, or disagree with the restored template.
+export function templateSupply(original,size){
+    const {supply,cloud,world}=original??{};
+    const pairs=supply?.quotas,mode=cloud?.mode;
+    if(!['ordinary','gold','color'].includes(mode) || !Number.isInteger(size) || size>320 ||
+       !Array.isArray(pairs) || pairs.length>16)return null;
+    let regular=0,rotating=0;
+    for(const pair of pairs){
+        if(!Array.isArray(pair) || pair.length!==2 || !pair.every(Number.isInteger))return null;
+        const [total,change]=pair;
+        if(total<=0 || total>size || total%3 || change<0 || change>total)return null;
+        regular+=total;
+        rotating+=change;
+    }
+    if(rotating!==(world?.colors?.length??0) || (rotating>0)!==(mode==='color'))return null;
+    const bolts=supply.lightning;
+    if(mode!=='gold')return !bolts && regular===size?supply:null;
+    if(!Array.isArray(bolts?.fixed) || !Number.isInteger(bolts.random) || bolts.random<0 ||
+       bolts.goal!==10 || bolts.fixed.length>size ||
+       !bolts.fixed.every(i=>Number.isInteger(i)&&i>=0&&i<size) ||
+       new Set(bolts.fixed).size!==bolts.fixed.length)return null;
+    const gold=bolts.fixed.length+bolts.random;
+    return regular+gold===size && gold>=bolts.goal && gold%3===0 &&
+        gold-bolts.goal===cloud.lightningAllowance?supply:null;
+}
+
+// Maximum unseen copies of each symbol, independently. Match lower
+// bounds to anonymous capacities in descending order. Moving a symbol
+// up the list shifts the intervening symbols down one slot. A lower
+// bound too large for the next slot prevents crossing that boundary.
+// The maxima are alternatives and must never be dealt as a single bag.
+export function unseenLimits(view,cleared,supply){
+    const pairs=supply?.quotas;
+    if(!pairs?.length || supply.lightning || pairs.some(([,r])=>r))return null;
+    const lower=Array.from({length:18},(_,i)=>cleared[i]??0);
+    if(lower.reduce((a,b)=>a+b,view.active)!==pairs.reduce((n,[k])=>n+k,0))return null;
+    for(const f of view.tray)lower[f]++;
+    for(const c of view.cards)if(c.face && !c.forecast)lower[c.face]++;
+    if(lower[0] || lower[17])return null;
+    const faces=Array.from({length:16},(_,i)=>i+1).sort((a,b)=>lower[b]-lower[a]);
+    const sizes=pairs.map(([n])=>n).sort((a,b)=>b-a);
+    const limit=new Uint16Array(18);
+    let highest=sizes[0];
+    for(const [i,f] of faces.entries()){
+        const n=sizes[i]??0;
+        if(lower[f]>n)return null;
+        if(i && lower[faces[i-1]]>n)highest=n;
+        limit[f]=highest-lower[f];
+    }
+    return limit;
+}
+
 export function attachCloud(history,view) {
     if(view.tray.length || view.cards.some(c=>c.reserve) || view.spent?.length)return false;
     const maps=host('cloud','');
@@ -52,6 +105,9 @@ export function attachCloud(history,view) {
     if(map.mode==='gold')cloud.lightningAllowance=map.lightningAllowance;
     history.original={version:1,rounds:1,anchor:history.anchor,layout:round.slots,
         world:{colors:map.colors},cloud};
+    // Keep these layout constraints in the checkpoint, separate from the
+    // small status object returned to the overlay on every frame.
+    if(map.supply)history.original.supply=map.supply;
     history.round=round;
     history.known=round.slots.length;
     history.covered=0;

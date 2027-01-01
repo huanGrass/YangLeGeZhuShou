@@ -3,6 +3,38 @@ import {ScreenLayers} from './gold_screen_layers.mjs';
 import {liveLayers} from './gold_live_layers.mjs';
 import {routeToBonus,rewardEstimate,rewardWeights} from './supply_gold_route.mjs';
 
+// The bonus takes matching board tiles first. A copy still on the board
+// proves that no reserve was needed for this symbol. Otherwise, even the
+// smallest compatible supply may leave enough copies for every column
+// after charging one whole triple (tray included).
+export function retainedReserves(session,old,view,groups) {
+    const {supply,columns,totals}=session;
+    const kept=new Set();
+    if(!groups.size || !supply?.lightning || totals.reduce((a,b)=>a+b,0)!==session.cleared)return kept;
+    const stored=new Uint8Array(18);
+    for(const column of columns.values())for(const c of column){
+        if(!c?.face)return kept;
+        stored[c.face]++;
+    }
+    const seen=new Uint16Array(totals);
+    for(const f of old.tray)seen[f]++;
+    for(const c of old.cards)if(!c.reserve && !c.forecast && c.face)seen[c.face]++;
+    for(let i=1;i<=17;i++)seen[i]+=stored[i];
+    const counts=supply.quotas.map(([n])=>n).sort((a,b)=>a-b);
+    const bolts=supply.lightning.fixed.length+supply.lightning.random;
+    const demand=seen.slice(1,17).sort().reverse();
+    if(seen[17]>bolts || demand.some((n,i)=>n>(counts.at(-1-i)??0)))return kept;
+    for(const f of groups){
+        if(!stored[f])continue;
+        const spent=totals[f]+3;
+        const minimum=f===17 ? bolts : counts.find(n=>n>=seen[f]);
+        const maximum=f===17 ? bolts : counts.at(-1);
+        if(minimum-spent>=stored[f] || (maximum-spent>stored[f] && view.cards.some(c=>
+            !c.reserve && !c.forecast && !c.parents.length && c.face===f)))kept.add(f);
+    }
+    return kept;
+}
+
 // Optional public-only experiment. A visible, still blocked gold face can
 // serve as a cue to prepare distinct tray faces before its timer starts.
 export function prepareReward(v,memory,plan,ticking,report=null) {
@@ -102,6 +134,7 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
         record(view,action);
     }
     return {
+        get expired(){return expired;},
         record(v,a) {
             if(opening && !policy.memory.paid) opening.record(v,a);
             record(v,a);
