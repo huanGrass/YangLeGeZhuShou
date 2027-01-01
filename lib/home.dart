@@ -619,6 +619,9 @@ class AssistantHome extends StatelessWidget {
   String get _mapSummary {
     if (stats['intro'] == true || stats.isEmpty) return '从第二关开局开始记录';
     if (stats['outOfSync'] == true) return '已保留上次确认的记录';
+    if (stats['rejoinedAt'] case final int step) {
+      return '第 $step 步后重新接入，按当前牌面提示';
+    }
     final cloud = stats['cloudMap'];
     if (cloud != null) {
       final kind = cloud['kind'] == 'daily' ? '每日挑战' : '大世界';

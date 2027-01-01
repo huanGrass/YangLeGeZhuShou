@@ -1,5 +1,6 @@
 import {inferUnderlay} from './snapshot_projection.mjs';
 import {validPath} from './screen_gold_memory.mjs';
+import {missingReserves} from './pick_recovery.mjs';
 
 function ordinaryBoard(player,input) {
     return player.session.mode==='ordinary' &&
@@ -371,9 +372,10 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         for(const c of row)remaining.delete(c);
     }
     const mapped=game.matched && (s.mappedOrdinary || paired);
+    const rowPicks=extended && !paired && !reserve ? missingReserves(game,input) : null;
     const removed=[], recheck=new Map(), slides=new Map();
     const {v,index}=s.observation;
-    let anchors=0, extraProof=!!reserve;
+    let anchors=0, extraProof=!!reserve || !!rowPicks;
     for(const [i,c] of old.cards.entries()){
         if(c.parents.length)continue;
         const near=[...remaining].filter(t=>!!t.reserve===!!c.reserve && dist(t,c)<(c.blind ? .075 : .10));
@@ -399,7 +401,8 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
             extraProof=true;
         }
         const observed=v.cards[index.indexOf(i)];
-        if(c.reserve || !observed?.ready || observed.face!==c.face)return null;
+        if(c.reserve && !rowPicks?.has(c))return null;
+        if(!observed?.ready || observed.face!==c.face)return null;
         removed.push({card:c,id:observed.id});
     }
     if(anchors<3)return reject('anchors');
@@ -444,7 +447,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
     for(const t of remaining){
         if(t.blind && !mapped)return reject('stackNew',t);
         if(t.reserve || !removed.some(({card:c})=>{
-            if(c.blind)return false;
+            if(c.blind || c.reserve)return false;
             const dx=Math.abs(c.x-t.x)/s.pitch,dy=Math.abs(c.y-t.y)/s.pitch;
             return Math.abs(Math.max(dx,dy)-.5)<.13 &&
                 (Math.min(dx,dy)<.13 || Math.abs(Math.min(dx,dy)-.5)<.13);
@@ -472,7 +475,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
     let frame;
     if(game.matched){
         const taken=new Set(game.round.taken);
-        for(const {card} of gap)taken.add(card.slot);
+        for(const {card} of gap)if(!card.reserve)taken.add(card.slot);
         frame=game.round.project({...input,pitch:s.pitch},taken,expected?.surface);
         if(!frame)return reject('layout');
         // Projection is authoritative in both directions. A real stack

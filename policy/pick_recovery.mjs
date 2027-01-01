@@ -9,6 +9,83 @@ const point=c=>[c.x,c.y,c.face,c.reserve?'reserve':c.blind?'stack':'board'];
 const same=(a,b)=>a.length===b.length && a.every((f,i)=>b[i]===f);
 const ordinary=c=>!c.marked && c.gold==null && !c.stack?.bolts?.length && c.face>=1 && c.face<=16;
 
+// A pickup from a previously transferred row is not a new transfer.
+// Exactly one spent transfer rules out another card under a missing top.
+// A surviving face must still occupy its own column, even for twins.
+export function missingReserves(game,input){
+    const s=game.session, old=game.frame?.view;
+    if(!old || game.pendingRepeat || game.buriedRow?.length ||
+       input.spent?.length || input.reviveUncertain || (input.inferredRevival && s.items.revive) ||
+       input.reviveOverride || input.pendingShuffle || input.repeatTray ||
+       !!s.items.revive===!!s.items.move_out ||
+       Object.keys(s.items).some(k=>!!input.items[k]!==!!s.items[k]))return null;
+    const row=tops(old).filter(c=>c.reserve), now=tops(input).filter(c=>c.reserve);
+    if(row.length>3 || row.length<=now.length || row.length!==s.columns.size)return null;
+    const missing=new Set(row);
+    for(const c of row){
+        const column=s.columns.get(Math.round(c.x/s.pitch));
+        if(c.blind || !ordinary(c) || column?.length!==1 || column[0]?.face!==c.face)return null;
+    }
+    for(const t of now){
+        const peers=row.filter(c=>near(c,t,.08*s.pitch) &&
+            Math.round(c.x/s.pitch)===Math.round(t.x/s.pitch));
+        if(peers.length!==1 || !missing.delete(peers[0]) || t.blind ||
+           !ordinary(t) || peers[0].face!==t.face)return null;
+    }
+    return missing;
+}
+
+// Walk the template in covering order, stopping at the first compatible
+// layer per visible site. Require a skipped, previously covered slot.
+// Never commit this tentative assignment or infer a count from it.
+function skippedLayers(game,now){
+    const {round,session:s}=game;
+    const before=new Map(tops(game.frame.view).filter(c=>!c.reserve).map(c=>[c.slot,c]));
+    const taken=new Set(round.taken), left=new Set(now);
+    let skipped=false;
+    for(const [i,[x,y,,above]] of round.slots.entries()){
+        if(taken.has(i) || above.some(p=>!taken.has(p)))continue;
+        const prior=before.get(i);
+        const matches=now.filter(c=>Math.max(Math.abs(x-c.x),Math.abs(y-c.y))<.055*s.pitch);
+        if(matches.length>1)return false;
+        const [t]=matches;
+        if(!t || prior && prior.face!==t.face){
+            taken.add(i);
+            if(!prior)skipped=true;
+        }else if(!left.delete(t))return false;
+    }
+    return skipped && !left.size;
+}
+
+// A long interruption can span unseen layers. A surviving reserve row,
+// stationary anchors and a playable triple support *local* advice only.
+// They do not establish a tray path or authorize a checkpoint update.
+export function canResumeVisible(game,input){
+    const old=ordinaryRetry(game,input,true), s=game.session;
+    if(!old || game.awaitingMove || game.interrupted || !old.tray.length || !input.tray.length ||
+       !old.tray.includes(input.tray[0]) || same(old.tray,input.tray) ||
+       input.tray.some((f,i)=>i-input.tray.indexOf(f)>1) ||
+       !input.cards.some(c=>c.reserve) || !missingReserves(game,input))return false;
+    const before=tops(old).filter(c=>!c.reserve), after=tops(input);
+    const board=after.filter(c=>!c.reserve), pitch=s.pitch;
+    const kept=before.filter(c=>!c.blind && board.some(t=>stationary(c,t,pitch)));
+    if(kept.length<3 || board.some(c=>board.some(t=>t!==c && near(c,t,.85*pitch))))return false;
+    const changed=before.filter(c=>!board.some(t=>t.face===c.face && near(c,t,.1*pitch)));
+    const added=board.filter(t=>!before.some(c=>c.face===t.face && near(c,t,.1*pitch)));
+    if(changed.length<4 || added.length<3 ||
+       !changed.some(c=>!c.blind && added.some(t=>near(c,t,.04*pitch))))return false;
+    const faces=input.tray.concat(after.map(c=>c.face));
+    if(!after.some(c=>faces.filter(f=>f===c.face).length>=3 &&
+        input.tray.length+2-input.tray.filter(f=>f===c.face).length<7))return false;
+    if(game.matched)return s.mappedOrdinary && skippedLayers(game,board);
+    // Without a template require an extra fixed top and a displacement
+    // beyond a single 1/8-tile slide on the same stack axis.
+    return kept.length>=4 && changed.some(c=>c.blind && added.some(t=>{
+        const dx=Math.abs(c.x-t.x)/pitch, dy=Math.abs(c.y-t.y)/pitch;
+        return Math.min(dx,dy)<.04 && Math.max(dx,dy)>.20 && Math.max(dx,dy)<.8;
+    }));
+}
+
 // A mapped ordinary top has no stack depth, even if stripes appeared
 // beside it. Every candidate still needs a complete projection below.
 function stationary(c,t,pitch){
@@ -18,14 +95,16 @@ function stationary(c,t,pitch){
     return c.stack?.remaining===t.stack?.remaining && c.rim?.count===t.rim?.count;
 }
 
-function ordinaryRetry(game,input){
+function ordinaryRetry(game,input,allowHidden=false){
     const s=game.session, old=game.frame?.view;
     if(!old || game.simulating || game.paid || input.confirmPick!=null || input.returned ||
        input.spent?.length || input.pendingShuffle || input.colorFaces?.length ||
        s.mode!=='ordinary' || s.activeGold || s.world.colors.known.size ||
        game.history?.pendingReveal!=null || Math.abs(input.pitch-s.pitch)>4)return null;
+    const valid=c=>ordinary(c) || allowHidden && c.face===0 && c.parents.length &&
+        !c.marked && c.gold==null && !c.stack?.bolts?.length;
     if(old.tray.length>=7 || input.tray.length>=7 || !old.tray.concat(input.tray).every(f=>f>=1 && f<=16) ||
-       !old.cards.every(ordinary) || !input.cards.every(ordinary))return null;
+       !old.cards.every(valid) || !input.cards.every(valid))return null;
     return old;
 }
 

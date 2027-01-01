@@ -754,7 +754,8 @@ class _Game {
       pending = saved['pendingShuffle'] == true;
     }
     if (output['outOfSync'] != true) {
-      if ((output['recovered'] as int? ?? 0) > 1) {
+      if ((output['recovered'] as int? ?? 0) > 1 ||
+          output['resumedVisible'] == true) {
         nextUndo = null;
         nextPending = false;
       }

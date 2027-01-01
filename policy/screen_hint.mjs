@@ -2,6 +2,7 @@
 import {HintSession} from './screen_hint_session.mjs';
 import {ManualHistory,isOpening,matchesOpening} from './screen_learning.mjs';
 import {attachCloud} from './cloud_map.mjs';
+import {canResumeVisible} from './pick_recovery.mjs';
 
 const folder='maps';
 let game=null, partial=null;
@@ -124,8 +125,24 @@ function recommend(input,Session) {
             return result;
         }
     } else if (partial?.retry) {
+        // A transient scan may revert to the verified board before the
+        // player acts. The suspended session still owns its exact history.
+        const prior=partial.interrupted;
+        if(prior && !input.spent?.length && !input.pendingShuffle &&
+           prior.frame.view.tray.length===input.tray.length &&
+           prior.frame.view.tray.every((f,i)=>input.tray[i]===f)){
+            const resumed=prior.advise(input);
+            if(resumed){
+                game=prior.history ? prior : null;
+                partial=game ? null : prior;
+                return resumed;
+            }
+        }
         const result=partial.advise(input);
-        if (result) return result;
+        if (result) {
+            if(result.steps || result.usedItem)partial.interrupted=null;
+            return result;
+        }
     }
     // An unchanged empty tray alone cannot distinguish a late animation
     // from a replay. Keep the last verified still until a confirmed opening.
@@ -150,6 +167,21 @@ function recommend(input,Session) {
         partial=null;
         const result=game.advise(input);
         return last && !completed ? {...result,newOpening:true} : result;
+    }
+    // Never record a guessed sequence between two distant observations.
+    // Use the same history-free player as a mid-game join. The saved
+    // round stays untouched and no stale undo target or prefix carries over.
+    if(last?.retry && canResumeVisible(last,input)){
+        const current={...input,undoFace:null};
+        const local=new Session(current);
+        const result=local.advise(current);
+        if(result?.index!=null && !result.item && !result.issue){
+            local.interrupted=last;
+            local.rejoinedAt=last.rejoinedAt??last.steps;
+            game=null;
+            partial=local;
+            return {...result,resumedVisible:true,risk:result.risk??'部分步骤未确认，按当前牌面继续提示'};
+        }
     }
     // A gap or an ambiguous transition must not advance the last verified
     // board. A later observation may still identify the missing action.
@@ -177,6 +209,7 @@ export function createRunner(Session) {
         const restored=!game && !partial && log.restore(input,multiStep);
         if(restored)game=restored;
         const result=recommend(input,Session);
+        if(partial?.rejoinedAt!=null)result.rejoinedAt=partial.rejoinedAt;
         log.record(game,input,result);
         if(restored){
             result.restoredItems={...input.items};
