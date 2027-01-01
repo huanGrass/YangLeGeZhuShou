@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 const top=c=>c && !c.parents.length && !c.reserve;
 const near=(c,q)=>Math.max(Math.abs(c.x-q.x),Math.abs(c.y-q.y));
 
@@ -119,7 +120,7 @@ export class GoldMemory {
         this.stacks.observe(view);
     }
     preview(v){
-        if(v.collected>=10 || !this.stacks.rows.length)return v;
+        if(boltsNeeded(v)<=0 || !this.stacks.rows.length)return v;
         let cards;
         for(const row of this.stacks.rows){
             if(row.bolts[0]!==2 || !row.seen)continue;
@@ -132,16 +133,17 @@ export class GoldMemory {
         }
         return cards?{...v,cards}:v;
     }
-    lastChance(v,remaining=null){
+    lastChance(v,memory=null){
         // One unconfirmed reveal is a last resort. Never assume it clears
         // the tray, and never suggest a seventh tile on that assumption.
         if(v.tray.length!==5 || Object.values(v.items).some(Boolean))return null;
         const pairs=new Set(v.tray.filter(f=>v.tray.indexOf(f)!==v.tray.lastIndexOf(f)));
-        // A payout may have removed a card inside any pile. Prefer a
-        // projected reveal to a repeated coordinate, but never assume the
-        // face or even the survival of the tile it might expose.
-        if(remaining && this.after && this.startedComplete){
-            const {shape,slots,live}=remaining;
+        // Before payout a new timer can save a hand with no pairs. After
+        // payout use the surviving layers and only look for natural clears.
+        const need=boltsNeeded(v);
+        const searching=v.lightningGoal===12 && need>0 && need<=3;
+        if(memory && this.startedComplete && (this.after || searching)){
+            const {shape,slots,live}=memory;
             const shown=new Set(v.cards.filter(c=>!c.reserve && c.face).map(c=>slots.get(c.id)));
             let best=null,value=0;
             for(const c of v.cards){
@@ -151,7 +153,8 @@ export class GoldMemory {
                 let draws=0;
                 for(const j of shape.below[i])if(live[j] && !shown.has(j) &&
                     shape.blockers[j].every(k=>k===i || !live[k]))draws++;
-                const score=draws*(pairs.size+Number(v.tray.includes(c.face)));
+                const finish=!this.after && (need===1 || (need===2 && c.gold>0));
+                const score=draws*(pairs.size+Number(v.tray.includes(c.face))+Number(finish));
                 if(score>value){best=c.id;value=score;}
             }
             if(best!=null)return best;
@@ -180,7 +183,7 @@ export class GoldMemory {
                 const left=row?.path.length??t.rim?.count;
                 if(left && !this.after)scores[i]=Math.max(scores[i],Math.sqrt(left-1)+.2*(left-1));
                 const next=row?.bolts[0];
-                if(next && v.collected<10)scores[i]+=(v.collected>=7?5:2)/(next-1);
+                if(next && boltsNeeded(v)>0)scores[i]+=(boltsNeeded(v)<=3?5:2)/(next-1);
             }else if(this.after){
                 const inherited=this.local.filter(u=>u.parents.some(p=>near(t,p)<.1*this.pitch)).length;
                 scores[i]=Math.max(scores[i],Math.min(inherited,4));

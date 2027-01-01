@@ -305,6 +305,25 @@ void lightning() {
                 !inventory.quotas.fixed.test(8) && inventory.quotas.bolts == 11,
             "shuffle may move an expired bolt but must keep covered timers");
     p.items.shuffle = true;
+    // Two more live timers are required on a twelve-bolt map. Fixed
+    // slots remain protected at ten, then the reward retires all timers.
+    auto twelve = position(*layout, 18, Lightning);
+    twelve.goal = 12;
+    twelve.collected = 9;
+    twelve.items.shuffle = true;
+    show(twelve, 0, 17);
+    twelve.tick[0] = 4;
+    require(inventory.fit(twelve, true) && inventory.conditioned && inventory.quotas.fixed.test(1),
+            "twelve-bolt quotas missing");
+    World timed{};
+    timed.p = twelve;
+    for (int i = 0; i < 2; ++i) {
+        timed.p.tick[0] = 4;
+        require(!timed.takeBolt(0) && timed.p.early() && timed.p.collected == 10 + i,
+                "premature lightning payout");
+    }
+    timed.p.tick[0] = 4;
+    require(timed.takeBolt(0) && timed.p.paid() && timed.p.collected == 12, "missing twelfth payout");
     p.collected = 10;
     p.active -= 3;
     require(inventory.fit(p, true) && !inventory.conditioned, "unknown reward group");

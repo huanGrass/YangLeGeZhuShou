@@ -194,9 +194,68 @@ bool scaledPatternPair(Uint8List a, Uint8List b) {
   return _fitsScale(swap ? b : a, swap ? a : b, small, full, scale);
 }
 
+// A small rotating panel can leave part of its blue background on one
+// side of a diagonal stroke. Only examine a copy of the stored sample.
+// The outermost ring was already neutralized by the native reader.
+Uint8List? cleanPanelMargin(Uint8List sample) {
+  final pixels = Uint8List.fromList(sample);
+  final edge = <int>[];
+  var pale = 0;
+  void visit(int x, int y) {
+    if (x < 1 || y < 1 || x >= patternSide - 1 || y >= patternSide - 1) return;
+    final pos = y * patternSide + x, i = pos * 3;
+    final r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+    if (r < 127 || r > 237 || g < 183 || b < 196 || b <= r + 8) return;
+    if (r >= 200 && g >= 230 && b >= 238 && b >= r + 15) pale++;
+    pixels.setAll(i, _cream);
+    edge.add(pos);
+  }
+
+  for (var i = 1; i < patternSide - 1; i++) {
+    visit(i, 1);
+    visit(i, patternSide - 2);
+    visit(1, i);
+    visit(patternSide - 2, i);
+  }
+  for (var i = 0; i < edge.length; i++) {
+    final x = edge[i] % patternSide, y = edge[i] ~/ patternSide;
+    visit(x - 1, y);
+    visit(x + 1, y);
+    visit(x, y - 1);
+    visit(x, y + 1);
+  }
+  return pale >= 8 ? pixels : null;
+}
+
+// Used only after a failed move with an independently identified source.
+// The removed margin must coincide with empty paper in the other sample.
+bool panelCopy(Uint8List original, Uint8List cleaned, Uint8List plain) {
+  var removed = 0, paper = 0;
+  for (var i = 0; i < patternBytes; i += 3) {
+    if (original[i] == cleaned[i] ||
+        original[i] < 200 ||
+        original[i + 1] < 230 ||
+        original[i + 2] < 238) continue;
+    removed++;
+    if ((plain[i] - _cream[0]).abs() < 24 &&
+        (plain[i + 1] - _cream[1]).abs() < 24 &&
+        (plain[i + 2] - _cream[2]).abs() < 24) paper++;
+  }
+  if (removed < 8 || paper * 5 < removed * 4) return false;
+  final a = _ink(cleaned), b = _ink(plain);
+  if (a.mass == 0 ||
+      b.mass == 0 ||
+      (a.x - b.x).abs() > .6 ||
+      (a.y - b.y).abs() > .6) return false;
+  final scale = math.sqrt(a.mass / b.mass);
+  return scale >= .89 &&
+      scale <= 1.03 &&
+      _fitsScale(cleaned, plain, a, b, scale, panel: true);
+}
+
 bool _fitsScale(
     Uint8List icon, Uint8List ref, _Ink small, _Ink full, double scale,
-    {bool animation = false}) {
+    {bool animation = false, bool panel = false}) {
   int channel(int x, int y, int k) =>
       x < 0 || x >= patternSide || y < 0 || y >= patternSide
           ? _cream[k]
@@ -231,6 +290,11 @@ bool _fitsScale(
   // icon's own contrast, especially for pale or sparse custom artwork.
   const channels = (patternSide - 2) * (patternSide - 2) * 3;
   if (animation) return error < 16 * 16 * channels && error * 5 < contrast;
+  if (panel) {
+    return error < 22 * 22 * channels &&
+        error * 10 < contrast &&
+        bias.every((n) => n.abs() < 6 * channels / 3);
+  }
   return error < 18 * 18 * channels &&
       error * 30 < contrast &&
       error * 2 < original &&

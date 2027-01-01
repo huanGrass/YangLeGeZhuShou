@@ -91,6 +91,106 @@ void main() {
   }
 
   group('automatic stack picks', () {
+    Json corner(int step, {bool vertical = false, int dir = -1, int? dy}) {
+      final depth = 8 - step;
+      final shift = dy ?? dir * step * 11;
+      final c =
+          stack(vertical ? shift : 0, dy: vertical ? 0 : shift, depth: depth);
+      c['stack']['path'] = [
+        for (int i = 0; i < depth; i++)
+          if (vertical)
+            [dir * (i - 3).clamp(0, depth), i.clamp(0, 3)]
+          else
+            [i.clamp(0, 3), dir * (i - 3).clamp(0, depth)]
+      ];
+      return c;
+    }
+
+    Json turn(Json side, {bool picked = false}) {
+      final input = shot([
+        {...tile(390, 690, picked ? 6 : 8), 'marked': true},
+        side,
+      ], picked ? after : before);
+      input['colorFaces'] = [8, 6];
+      return input;
+    }
+
+    for (final vertical in [true, false]) {
+      for (final dir in [-1, 1]) {
+        test('bent stack loses one tail segment ($vertical, $dir)', () {
+          Json side(int n) => corner(n, vertical: vertical, dir: dir);
+          expect(engine.evaluate(turn(side(0)))['steps'], 0);
+          accepted(turn(side(1), picked: true));
+        });
+      }
+    }
+
+    test('a turn requires a unique slide, matching prefix and legal tray', () {
+      engine.evaluate(turn(corner(0)));
+      final broken = corner(1);
+      broken['stack']['path'][3] = [2, -1];
+      final drift = turn(corner(1), picked: true);
+      drift['cards'][1]['x'] += 6;
+      final pan = turn(corner(1, dy: -9), picked: true);
+      for (final c in pan['cards'].take(3)) {
+        c['y'] -= 3;
+      }
+      final wrong = turn(corner(1), picked: true)..['tray'] = [3, 3, 5, 4];
+      for (final input in [
+        turn(corner(1, dy: 11), picked: true),
+        turn(corner(0, dy: -11), picked: true),
+        turn(broken, picked: true),
+        drift,
+        pan,
+        wrong,
+      ]) {
+        final rejected = engine.evaluate(input);
+        expect(rejected['outOfSync'], isTrue);
+        expect(rejected['steps'], 0);
+      }
+      accepted(turn(corner(1), picked: true));
+    });
+
+    test('a second moving side or an ordinary redraw blocks a turn', () {
+      Json twoSides(int step, int shift) {
+        final input = turn(corner(step), picked: step > 0);
+        input['cards'].add(stack(shift, x: 140, dir: -1));
+        return input;
+      }
+
+      engine.evaluate(twoSides(0, 0));
+      final changed = twoSides(1, 0);
+      changed['cards'][0]['face'] = 6;
+      for (final next in [twoSides(1, -11), changed]) {
+        expect(engine.evaluate(next)['outOfSync'], isTrue);
+      }
+      accepted(twoSides(1, 0));
+    });
+
+    test('a bent stack can also supply an ordinary non-clearing pick', () {
+      final start = shot([corner(0)], [3, 4]);
+      final end = shot([corner(1)], [3, 4, 1]);
+      expect(engine.evaluate(start)['steps'], 0);
+      accepted(end);
+    });
+
+    test('late join compares observed buttons, including uncertain revival',
+        () {
+      Json join(int step) {
+        final input = turn(corner(step), picked: step > 0);
+        input['cards'].removeWhere((c) => c['reserve'] == true);
+        input['items'].updateAll((k, v) => true);
+        input['reviveUncertain'] = true;
+        return input;
+      }
+
+      expect(engine.evaluate(join(0))['steps'], 0);
+      final changed = join(1);
+      changed['items']['revive'] = false;
+      expect(engine.evaluate(changed)['outOfSync'], isTrue);
+      accepted(join(1));
+    });
+
     Json boardPick(int count, Json side, {bool color = false}) {
       final input = shot([], [2, 3, 4].take(count).toList());
       input['cards'] = [

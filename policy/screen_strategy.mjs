@@ -1,18 +1,19 @@
 import {assessLayers,rewardLayers} from './screen_layers.mjs';
 import {GoldMemory, hasLightningEdge} from './screen_gold_memory.mjs';
+import {defaultGoal,immediateReward} from './lightning.mjs';
 import {templateSupply} from './cloud_map.mjs';
 // Score an observed board using its confirmed history and remaining items.
 import {createRunner} from './screen_hint.mjs';
 import {HintSession,ManualSession} from './screen_hint_session.mjs';
 import {undoSingle} from './supply_undo_single.mjs';
-import {retainedReserves,supplyGoldForShape} from './screen_gold.mjs';
+import {planFixedBolts,retainedReserves,supplyGoldForShape} from './screen_gold.mjs';
 import {protect} from './tray_routes.mjs';
 import {forecastExit,probeAtFour,verifyProbe} from './tray_forecast.mjs';
 import {compareExits} from './supply_escape.mjs';
 import {preferVisibleMatch,rememberColumns,review,reviewLastMove,reviewTray} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
-import {RevealBook,plan,checkBatch,commitBatch,checkGap,visiblePicks} from './snapshot_sequence.mjs';
+import {RevealBook,plan,checkBatch,commitBatch,checkGap,recoverColorPair,recoverStackTurn,visiblePicks} from './snapshot_sequence.mjs';
 import {expectedMoves,matchExpected,remainingMoves} from './expected_moves.mjs';
 import {repeatCandidates,singleBoardSource,paidBoardSource,undoUnplaced,
     followRepeat,comparePicks,recoverPlainPick} from './pick_recovery.mjs';
@@ -40,14 +41,27 @@ const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,n
 // visible countdowns a modest priority before the urgent phase.
 const firstGold={...gold,width:30,discount:.96,cost:2,guard:31,afterReward:firstBoard,
     timers:{...gold.timers,take:1.5,miss:4}};
-const openingGold={...gold,planGold:{...gold.planGold,limit:0}};
+// A longer collection phase can exhaust both transfers before payout.
+// Keep shallow matches in hand and compare longer routes through deep piles.
+const twelveGold={...gold,width:32,discount:.96,cost:2,focus:1.7,at:117,
+    keepFree:5,keepShallow:2,debt:1.2,
+    // Keep a loose match for later. Give a pick that opens an unknown
+    // face extra weight and check all item budgets before filling slot six.
+    approach:{hidden:2,keepFree:6,guard:31,saveUndo:false,
+        transfer:{at:156,cost:85}},
+    deadline:{after:4,until:6,ticks:1,funded:4,spent:4},
+    // Rank the piles that survived the random removal. Compare a route
+    // through one transfer without treating it as a real extra tray slot.
+    afterReward:{...gold.afterReward,liveWork:true,width:32,keepFree:4,keepShallow:2,
+        late:{...specialLate,reserve:5},debt:1.08,blind:1.1,transfer:{at:135,cost:50}}};
 
 // With at most two misses to spare, give deadlines urgent weight from turn one.
 // Learned templates and older checkpoints still use the layout-based limit.
-function mappedGold(cloud) {
+function mappedGold(cloud,goal) {
+    const options=goal===12 ? twelveGold : gold;
     const spare=cloud?.lightningAllowance;
     return cloud?.mode==='gold' && Number.isInteger(spare) && spare>=0 && spare<=2 ?
-        openingGold : gold;
+        {...options,planGold:{...options.planGold,limit:0}} : options;
 }
 
 import {applyStructure,Remaining} from './screen_structure.mjs';
@@ -101,6 +115,7 @@ class PlaySession extends ManualSession {
     constructor(round,pitch,options) {
         super(round,pitch,{...options,maxFace:17});
         this.collected=0;
+        this.lightningGoal=defaultGoal;
         this.detected=null;
         this.resume(null,false);
     }
@@ -109,7 +124,7 @@ class PlaySession extends ManualSession {
         const player=this;
         const engine={
             memory:this.base.memory,
-            decide:(v,_,report)=>this.activeGold ? this.goldPolicy.decide(v,report) :
+            decide:(v,_,report)=>this.activeGold ? this.goldPolicy.decide(planFixedBolts(v,this),report) :
                 this.base.decide(v,null,report),
             record(v,a) {
                 if (player.activeGold) player.goldPolicy.record(v,a);
@@ -122,6 +137,12 @@ class PlaySession extends ManualSession {
         this.policy={
             record:ranked.record,
             decide:(v,report)=>{
+                // A verified final bolt can precede the actual reward frame.
+                // Do not run the paid-board projection on the old layout.
+                if(this.activeGold && !this.remaining && this.collected===this.lightningGoal){
+                    this.check=null;
+                    return null;
+                }
                 let scores=Array(v.cards.length).fill(null), mode=null;
                 const evidence=this.activeGold && this.goldMap.after ?
                     rewardLayers(v,this.goldMap) : assessLayers(v,this.round,this.world?.history?.book);
@@ -164,7 +185,8 @@ class PlaySession extends ManualSession {
                 if(planned!==observed && result.checked && result.hidden && v.tray.length===5)
                     result.risk='此步依赖暗牌，请先核对盲堆色边，取一张后重新截图。';
                 if(this.activeGold && result.checked && result.action===null){
-                    const attempt=this.goldMap.lastChance(observed,this.remaining && this.base.memory);
+                    const memory=this.remaining || this.complete ? this.base.memory : null;
+                    const attempt=this.goldMap.lastChance(observed,memory);
                     if(attempt!==null){
                         result.action=attempt;
                         result.risk='没有确定三消，试探有风险。只取这张，再截图核对。';
@@ -175,6 +197,14 @@ class PlaySession extends ManualSession {
                 verifyProbe(planned,this.base.memory,result,scores,colors,
                     this.mappedOrdinary ? this.supply : null,this.totals);
                 result.action=preferVisibleMatch(this,planned,result);
+                const bolt=this.activeGold && !this.remaining ?
+                    immediateReward(v,result.action,this.goldPolicy.rewardStart) : null;
+                if(bolt!==null){
+                    this.check={checked:true,action:bolt};
+                    this.prefix=null;
+                    report?.(scores.fill(null),'bonus');
+                    return bolt;
+                }
                 this.check=result;
                 if (result.checked && result.action===null) {
                     report?.(scores.fill(null),null);
@@ -224,6 +254,7 @@ class PlaySession extends ManualSession {
         this.activeGold=this.mode==='gold';
         v.collected=this.collected;
         if (this.activeGold) {
+            v.lightningGoal=this.lightningGoal;
             this.goldMap??=new GoldMemory(this.round,view.pitch??this.pitch,this.world?.stacks);
             this.goldMap.observe(view,index);
             if(this.world)this.world.stacks=this.goldMap.stacks.archive;
@@ -235,7 +266,7 @@ class PlaySession extends ManualSession {
                 const memory=this.base.memory,prior=memory.pressure;
                 memory.pressure=(current=v)=>this.goldMap.adjust(current,prior.call(memory,current));
             }
-            const options=this.goldMap.startedComplete ? mappedGold(this.world?.history?.original?.cloud) :
+            const options=this.goldMap.startedComplete ? mappedGold(this.world?.history?.original?.cloud,this.lightningGoal) :
                 this.estimateDepth || this.remaining?.estimateDepth ? firstGold : {...gold,afterReward:null};
             this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,options,[],null,this.base);
         } else if(this.mappedColor){
@@ -287,7 +318,12 @@ export class PlayHint extends HintSession {
     constructor(input,history=null) {
         super(input,history,PlaySession);
         const cloud=history?.original?.cloud;
-        if(this.matched)this.session.supply=templateSupply(history?.original,this.round.slots.length);
+        if(this.matched){
+            this.session.supply=templateSupply(history?.original,this.round.slots.length);
+            const goal=this.session.supply?.lightning?.goal??cloud?.lightningGoal;
+            if(cloud?.mode==='gold' && Number.isInteger(goal) && goal>0 && goal<=this.round.slots.length)
+                this.session.lightningGoal=goal;
+        }
         const mode=cloud?.mode??input.resumeMode;
         if(cloud?.mode==='ordinary')this.session.reviewV1=cloud.reviewV1;
         if(mode==='color' || mode==='gold')this.session.detected=mode;
@@ -311,10 +347,10 @@ export class PlayHint extends HintSession {
             !input.cards.some(c=>c.reserve && Math.abs(c.x-pick.x)<.35*s.pitch);
     }
     pendingBonus() {
-        // The tenth timed card can reach the tray one capture before the
+        // The final timed card can reach the tray one capture before the
         // payout. Only an actually verified timed pick qualifies.
         const hand=this.frame?.view.tray, previous=this.beforePick?.tray;
-        if (this.paid || this.session.collected!==10 || !hand?.length || !previous ||
+        if (this.paid || this.session.collected!==this.session.lightningGoal || !hand || !previous ||
             this.picked?.face!==17 || !(this.picked.gold>=1 && this.picked.gold<=4) ||
             this.picked.reserve || this.picked.parents.length) return false;
         const expected=[...previous,17];
@@ -324,8 +360,8 @@ export class PlayHint extends HintSession {
     }
     bonusEvidence(input) {
         const delayed=this.pendingBonus();
-        // Do not count a second pick if the tenth one is already verified.
-        if (this.paid || (!delayed && this.session.collected!==9) || input.tray.length || !this.frame ||
+        // Do not count a second pick if the final one is already verified.
+        if (this.paid || (!delayed && this.session.collected+1!==this.session.lightningGoal) || input.tray.length || !this.frame ||
             (delayed && input.spent?.length) || input.cards.some(c=>c.gold>0) || !input.cards.length) return null;
         const old=this.frame.view;
         const tops=input.cards.filter(c=>!c.parents.length);
@@ -356,7 +392,10 @@ export class PlayHint extends HintSession {
         const triple=hand.filter(f=>f===17).length===3;
         const rest=triple ? hand.filter(f=>f!==17) : hand;
         const quota=new Map(rest.map(f=>[f,3-rest.filter(n=>n===f).length]));
-        if (!rest.length && gone.length>1) quota.set(gone.find(c=>c!==timer).face,3);
+        // When the final bolt itself completed a triple, the bonus can
+        // remove a board triple even if the intermediate tray was empty.
+        const other=gone.find(c=>c!==timer);
+        if (!rest.length && other) quota.set(other.face,3);
         for (const c of gone) if (c!==timer) {
             if (!quota.get(c.face)) return false;
             quota.set(c.face,quota.get(c.face)-1);
@@ -382,12 +421,13 @@ export class PlayHint extends HintSession {
         }
         fresh.round.site=null;
         fresh.session.detected='gold';
-        fresh.session.collected=10;
+        fresh.session.lightningGoal=this.session.lightningGoal;
+        fresh.session.collected=this.session.lightningGoal;
         fresh.session.base.memory.paid=true;
         fresh.session.cleared=cleared;
         if(remaining.template){
             // A known triple stays known after re-anchoring. If the tray
-            // emptied on the tenth pick, the bonus chooses an unknown kind.
+            // emptied on the final pick, the bonus chooses an unknown kind.
             const before=this.session,after=fresh.session,groups=new Set(rest);
             // The reward may have removed tiles from the middle of any
             // stack. Only the totals survive, never a new fixed-slot match.
@@ -430,7 +470,7 @@ export class PlayHint extends HintSession {
             checked:!waiting && !!s.check?.checked,risk:waiting ? '等待闪电奖励结束。' : s.check?.risk,rerouted:!!s.check?.changed,
             paid:!!this.paid,visibleStacks:s.goldMap?.stacks.status()??[],
             issue:issue??r.issue,
-            collected:s.collected};
+            collected:s.collected,...(s.activeGold?{lightningGoal:s.lightningGoal}:{})};
     }
 }
 
@@ -547,10 +587,12 @@ class SnapshotHint extends PlayHint {
         if(late || !this.frame)return late;
         // All original checks have failed. Probes never mutate the verified
         // round, and a pending choice alone cannot authorize a pick.
-        const recovered=checkGap(this,input,true,problem) ??
+        let recovered=checkGap(this,input,true,problem) ??
             followRepeat(this,input,this.pendingRepeat) ??
             (this.awaitingMove && (paidBoardSource(this,input) ?? recoverPlainPick(this,input) ??
                 singleBoardSource(this,input,repeatCandidates(this,input))));
+        if(!recovered)recovered=recoverColorPair(this,input);
+        if(!recovered)recovered=recoverStackTurn(this,input);
         if(!recovered){
             this.gapProblem=problem.failure;
             return null;

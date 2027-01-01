@@ -475,7 +475,7 @@ void main() {
       };
     }
 
-    PolicyRuntime paid({bool blind = false}) {
+    void prepareGold(int goal, {bool blind = false}) {
       final layout = [
         for (var i = 0; i < 12; i++) [0, 0, false, List.generate(i, (j) => j)],
         for (var i = 1; i <= 10; i++)
@@ -492,7 +492,7 @@ void main() {
         'mode': 'gold',
         'layout': layout,
         'colors': [],
-        'lightningAllowance': 2,
+        'lightningAllowance': 12 - goal,
         'supply': {
           'quotas': [
             [3, 0],
@@ -502,10 +502,14 @@ void main() {
           'lightning': {
             'fixed': List.generate(12, (i) => i),
             'random': 0,
-            'goal': 10,
+            'goal': goal,
           }
         }
       };
+    }
+
+    PolicyRuntime paid({bool blind = false}) {
+      prepareGold(10, blind: blind);
       final runtime = engine();
       for (var i = 0; i < 10; i++) {
         final result =
@@ -518,6 +522,32 @@ void main() {
       expect(after['cleared'], 12);
       return runtime;
     }
+
+    test('twelfth live bolt pays once across an offline checkpoint', () {
+      prepareGold(12);
+      final runtime = engine();
+      Json at(int i) => frame(0, List.filled(i % 3, 17));
+      for (var i = 0; i <= 10; i++) {
+        final state = runtime.evaluate(at(i));
+        expect(state['lightningGoal'], 12);
+        expect(state['collected'], i);
+        expect(state['paid'], false);
+        expect(state['awaitingMove'], isNot(true));
+      }
+      runtime.close();
+      final resumed = engine(cloud: false);
+      final restored = resumed.evaluate(at(10));
+      expect(restored['collected'], 10);
+      expect(restored['lightningGoal'], 12);
+      expect(restored['awaitingMove'], isNot(true));
+      expect(resumed.evaluate(at(11))['collected'], 11);
+      final reward = frame(10, []);
+      final settled = resumed.evaluate(reward);
+      expect(settled['paid'], true);
+      expect(settled['collected'], 12);
+      expect(settled['cleared'], 15);
+      expect(resumed.evaluate(reward)['steps'], 12);
+    }, skip: !native);
 
     test('one tray change commits no particular site and survives restart', () {
       final runtime = paid();

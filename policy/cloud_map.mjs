@@ -49,11 +49,12 @@ export function templateSupply(original,size){
     const bolts=supply.lightning;
     if(mode!=='gold')return !bolts && regular===size?supply:null;
     if(!Array.isArray(bolts?.fixed) || !Number.isInteger(bolts.random) || bolts.random<0 ||
-       bolts.goal!==10 || bolts.fixed.length>size ||
+       !Number.isInteger(bolts.goal) || bolts.goal<1 || bolts.fixed.length>size ||
        !bolts.fixed.every(i=>Number.isInteger(i)&&i>=0&&i<size) ||
        new Set(bolts.fixed).size!==bolts.fixed.length)return null;
     const gold=bolts.fixed.length+bolts.random;
-    return regular+gold===size && gold>=bolts.goal && gold%3===0 &&
+    return (cloud.lightningGoal==null || cloud.lightningGoal===bolts.goal) &&
+        regular+gold===size && gold>=bolts.goal && gold%3===0 &&
         gold-bolts.goal===cloud.lightningAllowance?supply:null;
 }
 
@@ -102,7 +103,12 @@ export function attachCloud(history,view) {
     // independently learned manual-v1 file with a downloaded layout.
     const cloud={kind,date:maps.date,mode:map.mode};
     if(map.mode==='ordinary' && map.reviewV1)cloud.reviewV1=map.reviewV1;
-    if(map.mode==='gold')cloud.lightningAllowance=map.lightningAllowance;
+    if(map.mode==='gold'){
+        cloud.lightningAllowance=map.lightningAllowance;
+        // The target is a game rule even when optional quota sampling is off.
+        const goal=map.supply?.lightning?.goal??map.lightningGoal;
+        if(Number.isInteger(goal) && goal>0 && goal<=map.layout.length)cloud.lightningGoal=goal;
+    }
     history.original={version:1,rounds:1,anchor:history.anchor,layout:round.slots,
         world:{colors:map.colors},cloud};
     // Keep these layout constraints in the checkpoint, separate from the

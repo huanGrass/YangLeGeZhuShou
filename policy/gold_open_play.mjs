@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 const site=c=>[c.x,c.y,c.blind?2:1].join(',');
 
 export function prepareShape(raw) {
@@ -59,7 +60,7 @@ export class ShapeMemory {
         else if(i!==undefined) {
             this.live[i]=0;this.lastBoardPick.set(a,i);
         }
-        if(c.gold && v.collected===9) {
+        if(c.gold && boltsNeeded(v)===1) {
             this.paid=true;
             this.bonusView=v.cards.filter(c=>!c.reserve && c.id!==a && this.slots.has(c.id)).map(c=>c.id);
         }

@@ -141,7 +141,8 @@ for(const other of [{},{exposure:2},{pairDebt:.5},{safety:1},{diversity:1}]){
 // The visible route ends at payout. Include the seventh slot, a newly
 // revealed timer, cards back from undo, and the full unsigned 32-bit mask.
 for(let j=0;j<180;j++){
-    const n=[1,9,34,48,65,96,97][j%7],collected=j%2?9:random(10);
+    const n=[1,9,34,48,65,96,97][j%7],lightningGoal=j%4<2?10:12;
+    const collected=j%2?lightningGoal-1:random(lightningGoal);
     const cards=[],paths=[],depths=[];
     for(let i=0;i<n;i++){
         const face=i<32 && (!i || !(j%7) || random(3)===0)?17:1+random(16);
@@ -153,7 +154,7 @@ for(let j=0;j<180;j++){
         depths.push(random(5)+Math.sqrt(random(40)));
     }
     const tray=[1,3,7,1,2,4].slice(0,j%4?6:random(7));
-    const v={tray,cards,lastUndo:j%6?null:1,items:{shuffle:j%3>0,revive:j%2===0},collected};
+    const v={tray,cards,lastUndo:j%6?null:1,items:{shuffle:j%3>0,revive:j%2===0},collected,lightningGoal};
     compare(v,paths,depths,{...base,wideBeam:true,clock:{take:1.5,miss:4},width:30,
         transferCost:j%3?0:48,steps:1+random(14),stranded:3,discount:.96},n<=96);
 }
@@ -163,6 +164,8 @@ compare({tray:[17,17],cards:timers,collected:8,items:{revive:false}},
 const last={tray:[2,2,3,4,5,6],cards:[timers[0]],collected:9,items:{revive:false}};
 compare(last,[[0]],[0],{...base,clock:{take:0,miss:0}});
 compare({...last,collected:8},[[0]],[0],{...base,clock:{take:4,miss:12}});
+for(const collected of [9,10,11])
+    compare({...last,lightningGoal:12,collected},[[0]],[0],{...base,clock:{take:4,miss:12}});
 // A host unable to accept the request must fall back to JS.
 globalThis.visibleBeam=()=>-2;
 compare(v,[[0],[1]],[0,0],{...base,leaf:[true,true]},false);
@@ -182,5 +185,17 @@ for(const [i,x] of [[14,1],[15,80],[20,10],[21,2],[22,Infinity],[23,NaN]]){
     copy[i]=x;
     assert.equal(visibleBeam(copy.buffer),-2);
 }
+const twelve=new Float64Array(25);
+twelve.set(timed);
+twelve[4]=0x7e; // six distinct occupied slots
+twelve[6]=6;
+for(const goal of [-1,0,1.5,9,321]){
+    twelve[24]=goal;
+    assert.equal(visibleBeam(twelve.buffer),-2);
+}
+twelve[24]=12;
+assert.equal(visibleBeam(twelve.slice().buffer),-1);
+twelve[20]=11;
+assert.equal(visibleBeam(twelve.buffer),0);
 assert.equal(visibleBeam(timed.buffer),0);
 console.log(calls,'native visible searches matched JS, fallback and buffer checks passed.');

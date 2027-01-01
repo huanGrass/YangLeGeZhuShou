@@ -170,6 +170,44 @@ void clearChoice() {
     check(!review->otherRoute(p, original, trial.moves), "alternative revisits the undone tile");
 }
 
+void timedPressure() {
+    auto engine = std::make_unique<Engine>();
+    const auto layout = columns(60, 8);
+    auto state = frame(60, 8);
+    state[0] = Lightning;
+    state[59] = 0;
+    state[63] = 12;
+    state[57] = 10;
+    Public p{};
+    check(engine->prepare(layout.data(), layout.size()) &&
+              engine->decode(state.data(), state.size(), p), "timed tray frame");
+    check(Solver::timedPressure(p), "missed two remaining bolts");
+    check(!Solver::legalItem(p, MOVE) && Solver::legalItem(p, MOVE, Solver::timedPressure(p)),
+          "transfer before revival");
+    auto& solver = engine->solver;
+    int pick = solver.timedItems(p, 6, nullptr);
+    check(pick == 6 || Engine::selectable(p, pick) || Solver::legalItem(p, pick, true),
+          "unavailable item or probe");
+    check(pick == solver.timedItems(p, 6, nullptr), "nondeterministic item comparison");
+    // The two ones in the tray can clear through one observed blocker.
+    p.face[13] = 1;
+    p.known.set(13);
+    solver.check.count = 0;
+    check(solver.timedItems(p, 5, nullptr) == 5 && !solver.check.count,
+          "compared items over a known clear");
+    p.tick[6] = 4;
+    p.face[6] = 17;
+    check(!Solver::timedPressure(p), "ignored a live timer");
+    p.tick[6] = 0;
+    p.collected = 11;
+    check(!Solver::timedPressure(p), "overrode final approach");
+    p.collected = 12;
+    check(!Solver::timedPressure(p), "reused early item comparison after payout");
+    p.goal = 10;
+    p.collected = 8;
+    check(!Solver::timedPressure(p), "changed legacy timer policy");
+}
+
 void special() {
     auto engine = std::make_unique<Engine>();
     auto map = columns(60, 8);
@@ -355,6 +393,7 @@ void boundary() {
 int main() {
     routes();
     clearChoice();
+    timedPressure();
     special();
     budget();
     shallowStacks();

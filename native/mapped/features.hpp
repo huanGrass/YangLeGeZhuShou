@@ -291,8 +291,8 @@ struct Frontier {
         x(p.paid());
         x(p.early());
         x(p.early() ? p.collected * .125f : 0);
-        x(p.early() && p.collected >= 8);
-        x(p.early() && p.collected == 9);
+        x(p.early() && p.needed() <= 2);
+        x(p.early() && p.needed() == 1);
         x(h.count[17]);
         x(clock);
         x(grp[17].known * .33f);
@@ -420,7 +420,7 @@ struct Frontier {
         x(a.ttl == 1);
         x(a.ttl * .25f);
         x(a.progress);
-        x(a.ttl > 0 && p.collected == 9);
+        x(a.ttl > 0 && p.needed() == 1);
         x(p.undoFace == f && p.undo >= 0);
         int q = 0;
         for (int k = 0; k < std::min(3, hand.n); k++) q += hand.face[k] == f;

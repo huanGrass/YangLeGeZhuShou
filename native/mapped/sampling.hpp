@@ -517,7 +517,7 @@ struct World {
                 ++p.expired;
         });
         p.collected += hit;
-        return hit && p.collected == 10;
+        return hit && p.paid();
     }
 
     bool step(int a) {

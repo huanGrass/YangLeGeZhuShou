@@ -37,9 +37,8 @@ Map<String, dynamic> fixture(Map<String, dynamic> map) {
   }
   final bolts = supply['lightning'];
   if (bolts != null) {
-    if (bolts['goal'] != 10) {
-      throw const FormatException('The simulator pays out at 10');
-    }
+    // Keep legacy ten-bolt fixture digests stable.
+    if (bolts['goal'] != 10) result['lightningGoal'] = bolts['goal'];
     for (final i in bolts['fixed']) {
       fixed[i] = 17;
     }

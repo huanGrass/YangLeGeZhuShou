@@ -80,7 +80,7 @@ inline int schedule(const Public& p, int action) {
     });
     if (bolt < 0) return action;
     const auto& h = p.tray;
-    if (p.collected == 9) {
+    if (p.needed() == 1) {
         if (ttl <= 1 || h.n >= 6) return bolt;
         float best = -1;
         int fill = -1;
@@ -233,7 +233,7 @@ struct Comparison {
         if (p.early()) {
             int active = 0;
             p.ready.each([&](int i) { active += p.tick[i] > 0; });
-            score += .026f * (p.collected + .65f * std::min(active, 10 - p.collected) - 10);
+            score += .026f * (p.collected + .65f * std::min(active, p.needed()) - p.goal);
         }
         return score;
     }
@@ -361,6 +361,14 @@ struct Solver {
     ChainSearch chains;
     Comparison check;
 
+    // Between timers there is time to compare a transfer with a probe.
+    // Leave deadlines and the final approach to the reward planner.
+    static bool timedPressure(const Public& p) {
+        return p.early() && p.goal == 12 && p.active >= 18 && p.active <= 204 &&
+               p.collected >= 2 && p.needed() > 1 && p.tray.n >= 4 && p.tray.n <= 6 &&
+               p.expiry() == 5;
+    }
+
     static bool legalItem(const Public& p, int a, bool allowBeforeRevive = false) {
         return (allowBeforeRevive || !p.items.revive) && p.tray.n >= 4 && p.tray.n <= 6 &&
                ((a == MOVE && p.items.move) || (a == SHUFFLE && p.items.shuffle && p.ready.any()) ||
@@ -416,15 +424,47 @@ struct Solver {
         return check.compare(p, original, Limits::forItems(p, original), original < 0 ? report : nullptr);
     }
 
+    int timedItems(const Public& p, int original, ReviewScores* report) {
+        auto& d = check.shortlist.planner.d;
+        if (!d.prepare(p, base(p))) return original;
+        auto& safety = check.shortlist.safety;
+        safety.route(p, d);
+        if (safety.certain) return original;
+
+        // Play each alternative on the same draws. The original continuation
+        // already models a revival if it fills the seventh slot.
+        check.count = 0;
+        for (int a : {UNDO, MOVE, SHUFFLE})
+            if (a != original && legalItem(p, a, true)) check.add(a, 0, 4);
+        if (p.tray.n < 6) {
+            safety.test(p, d);
+            if (safety.probe >= 0 && d.t[safety.probe].site != original)
+                check.add(d.t[safety.probe].site, 0, 4);
+        }
+        Limits cfg;
+        cfg.rolloutWidth = 8;
+        cfg.confidence = 0;
+        cfg.samples = 36;
+        cfg.batch = 9;
+        cfg.horizon = 16;
+        cfg.margin = .022f;
+        cfg.early = .17f;
+        return check.compare(p, original, cfg, original < 0 ? report : nullptr);
+    }
+
     int decide(const Public& p, int incumbent, ReviewScores* report = nullptr) {
         if (p.active < 18 || p.active > 285 || (p.mode != Ordinary && p.active > 213) || p.tray.n >= 7)
             return incumbent;
         if (p.early()) {
-            // Keep immediate deadlines and setup for an available tenth
+            // Keep immediate deadlines and setup for the final
             // timer under the existing dedicated lightning planner.
             if (p.active > 204 || p.collected < 2 || p.expiry() <= 2 ||
-                (p.collected == 9 && p.expiry() < 5))
+                (p.needed() == 1 && p.expiry() < 5))
                 return incumbent;
+            if (timedPressure(p)) {
+                const int next = timedItems(p, incumbent, report);
+                if (next != incumbent) return next;
+            }
         } else {
             const int next = items(p, incumbent, report);
             if (next != incumbent) return next;

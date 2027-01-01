@@ -74,7 +74,7 @@
       "hidden": 0
     },
     "planGold": {
-      "forceAt": 8,
+      "forceWithin": 2,
       "pairs": true,
       "limit": "auto"
     },

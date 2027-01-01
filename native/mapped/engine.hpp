@@ -55,8 +55,13 @@ struct Engine {
         p.mode = m[0];
         p.shown = u32(m[58]) & 0x1fffeu;
         p.active = m[1];
-        p.collected = m[3] ? 10 : m[57];
-        if (p.collected < 0 || p.collected > 10 || (p.mode != Lightning && p.collected != 0)) return false;
+        // Word 63 was zero in the original ten-bolt protocol. Keep the
+        // target independent of supply, which may be absent after a payout.
+        if (m[63] && (p.mode != Lightning || m[63] < 1 || m[63] > S)) return false;
+        p.goal = m[63] ? m[63] : 10;
+        if (p.mode == Lightning && layout.supply.gold && p.goal > layout.supply.gold) return false;
+        p.collected = m[3] ? p.goal : m[57];
+        if (p.collected < 0 || p.collected > p.goal || (p.mode != Lightning && p.collected != 0)) return false;
         if (p.early() && m[61] >= 0 && m[61] <= layout.supply.gold - p.collected) p.expired = m[61];
         if (p.mode < Ordinary || p.mode > Lightning || p.paid() != (m[3] != 0)) return false;
         if (p.active > layout.n || p.active <= 0 || p.active % 3 || m[5] < 0 || m[5] >= 7) return false;
@@ -204,7 +209,8 @@ struct Engine {
         if (lastMove && !interlocked::Search::lastMoveApplies(p)) return -1;
         if (crowded && !alternatives::Review::applies(p)) return -1;
         const bool compare = crowded || lastMove || interlocked::Search::applies(p, paired);
-        auto canUse = [&](int a) { return Solver::legalItem(p, a, compare); };
+        const bool allowBeforeRevive = compare || Solver::timedPressure(p);
+        auto canUse = [&](int a) { return Solver::legalItem(p, a, allowBeforeRevive); };
         if (!canUse(state[6]) && !selectable(p, state[6])) return -1;
         relabel(p);
         int a;

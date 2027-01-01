@@ -1,3 +1,4 @@
+import {defaultGoal} from './lightning.mjs';
 // Beam over public picks. Keep the best route to each set of consumed
 // cards and (when active) timer state. Replan when new faces are visible.
 function pop(n) {
@@ -67,7 +68,8 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     // Index recognizable gold separately from physical cards. A bit is in
     // exactly one of t1..t4 while the timer runs. After shuffling, a covered
     // lightning face alone no longer tells us whether it will start a timer.
-    const clock=opt.clock && v.items && v.collected<10 ? opt.clock : null;
+    const goal=v.lightningGoal??defaultGoal;
+    const clock=opt.clock && v.items && v.collected<goal ? opt.clock : null;
     const takeGold=clock?.take??0, missGold=clock?.miss??0;
     const gold=clock ? new Uint32Array(n) : null;
     let goldCount=0;
@@ -131,8 +133,8 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
        !grouped && !complete && !partial) {
         // Layout shared with native/mapped/visible_beam.hpp. Zero faces
         // have no known route. The result reuses the front of this buffer.
-        const data=new Float64Array(14+6*n+(clock?4:0));
-        if(clock)data.set([v.collected,+!!v.items.revive,takeGold,missGold],14+6*n);
+        const data=new Float64Array(14+6*n+(clock?5:0));
+        if(clock)data.set([v.collected,+!!v.items.revive,takeGold,missGold,goal],14+6*n);
         data.set([width,horizon,cap,transfer||0,root.one,root.two,root.load,weight,
             penalty,cost,isolation,variety,supply,stop]);
         for(let i=0,j=14;i<n;i++,j+=6) {
@@ -187,11 +189,11 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 const load=s.load+((s.two&bit)?-2:1);
                 const timer=clock ? gold[i] : 0;
                 const collect=timer && (timer&(s.t1|s.t2|s.t3|s.t4)) ? 1 : 0;
-                const payout=collect && s.collected===9;
-                // Without revival, only budget the last slot for a tenth
+                const payout=collect && s.collected+1===goal;
+                // Without revival, only budget the last slot for the final
                 // lightning that is already visible and ticking on this frame.
                 if(load>=cap && (!payout || (!v.items.revive &&
-                    !(v.collected===9 && cards[i].gold>0)))) continue;
+                    !(v.collected+1===goal && cards[i].gold>0)))) continue;
                 const a=i<32?s.a|1<<i:s.a,b=i>=32&&i<64?s.b|1<<i:s.b,c=i>=64&&i<96?s.c|1<<i:s.c;
                 const rest=i>=96?s.rest|bits[i]:s.rest;
                 const one=(s.one&~bit)|(bit&~(s.one|s.two)), two=(s.two&~bit)|(s.one&bit);
@@ -282,7 +284,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 if(step===horizon-1 || (count===width && out[count-1].score>=score)) continue;
                 let pos=0;
                 // Different orders through the same set of picks may leave
-                // different deadlines and different progress towards ten.
+                // different deadlines and different progress towards the reward.
                 while(pos<count && (out[pos].a!==a || out[pos].b!==b || out[pos].c!==c ||
                                     (wide && out[pos].rest!==rest) ||
                                     (transfer && out[pos].parked!==(s.parked||park)) ||

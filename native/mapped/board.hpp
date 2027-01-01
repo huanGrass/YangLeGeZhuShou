@@ -171,7 +171,7 @@ struct Supply {
             bolts > size - random || length != size_t(3 + 2 * count + bolts))
             return false;
         gold = random + bolts;
-        if (gold % 3 || (gold && gold < 10)) return false;
+        if (gold % 3) return false;
         int sum = gold;
         for (int i = 0; i < count; i++) {
             int total = words[3 + 2 * i], rotating = words[4 + 2 * i];
@@ -298,10 +298,12 @@ struct Public {
     int mode, active, undo, lastUndo, undoFace;
     u8 face[R], used[K], colors[K], reserve[3];
     int collected, expired;
+    int goal = 10; // Legacy requests omit the target.
     u8 tick[S];
     u32 shown;
-    bool paid() const { return mode == Lightning && collected >= 10; }
-    bool early() const { return mode == Lightning && collected < 10; }
+    int needed() const { return goal - collected; }
+    bool paid() const { return mode == Lightning && needed() <= 0; }
+    bool early() const { return mode == Lightning && needed() > 0; }
     int expiry() const {
         int t = 5;
         ready.each([&](int i) {

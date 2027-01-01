@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 import {unseenLimits} from './cloud_map.mjs';
 
 // Verified templates only. After the last item, compare short escape
@@ -122,9 +123,9 @@ export function verifyProbe(view, memory, result, scores, colors = null, supply 
         for (let f = 1; f < held.length; f++) {
             if (finish(f, 3 - held[f] - Number(face[i] === f))) return true;
         }
-        // The tenth live lightning can also empty the tray.
-        return view.collected >= 7 && view.collected < 10 &&
-            finish(17, 10 - view.collected - Number(face[i] === 17 && deadline(i) > 0), true);
+        // The final live lightning can also empty the tray.
+        return boltsNeeded(view) <= 3 && boltsNeeded(view) > 0 &&
+            finish(17, boltsNeeded(view) - Number(face[i] === 17 && deadline(i) > 0), true);
     }
     if (result.action !== lastUndo && possible(indices.get(result.action))) return;
     let pick = null, best = -Infinity;

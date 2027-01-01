@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 // Verify the next natural clear independently of the beam's width and score.
 // At four occupied slots there are at most three picks until the tray fills.
 export function exits(view,memory) {
@@ -131,8 +132,8 @@ export function protect(view, memory, action, scores) {
 
 function chooseExit(view, memory, action, scores) {
     const {tray,cards}=view;
-    // A live tenth lightning clears the tray before the capacity check.
-    if (view.collected===9 && cards.some(c=>c.id===action && c.ready &&
+    // The final live lightning clears the tray before the capacity check.
+    if (boltsNeeded(view)===1 && cards.some(c=>c.id===action && c.ready &&
         !c.reserve && c.face===17 && c.gold>0)) return {action};
     const routes=exits(view,memory);
     if (routes.size) {

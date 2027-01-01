@@ -368,14 +368,15 @@ function reviewPosition(session,v,pick,lastMove,crowded,report){
     const interlocked=crowded||lastMove||plan==='twin'||(plan==='opening' && active>165)||
         (pressure && needsReview(v,active));
     // The native review checks the remaining items and actual tray routes.
-    // Keep the ordinary late-shuffle rule independent of this layout.
-    const compareItems=!lightning && v.tray.length>=4 &&
-        ((!v.items.revive && v.items.shuffle) || (interlocked && active>=21 && active<=165));
+    // A twelve-bolt map can compare items before the first revival.
+    const compareItems=v.tray.length>=4 && (lightning ? v.lightningGoal===12 :
+        (!v.items.revive && v.items.shuffle) || (interlocked && active>=21 && active<=165));
     if(typeof pick!=='number'&&(!compareItems||!items.includes(pick)))return pick;
 
     const m=session.base.memory,state=new Int32Array(header+maxSlots+6);
     state[0]=session.mappedColor?1:paid||lightning?2:0;
     state[57]=v.collected??0;
+    if(lightning || paid)state[63]=v.lightningGoal??0;
     if(lightning)state[61]=session.goldPolicy?.expired??0;
     // Keep a short list when comparing clears from the start of a
     // regular game. The wider search follows a dedicated opening or

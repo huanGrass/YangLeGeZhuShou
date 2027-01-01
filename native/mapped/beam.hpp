@@ -213,7 +213,7 @@ struct Desk {
             a.gain = v * (opt.late ? 1.f : 1.18f) - 2;
             if (p.early()) {
                 a.gain = v * .82f - 1.4f;
-                if (p.tick[i]) a.gain += p.collected == 9 ? 4.f : 5.f;
+                if (p.tick[i]) a.gain += p.needed() == 1 ? 4.f : 5.f;
             }
         }
         return true;

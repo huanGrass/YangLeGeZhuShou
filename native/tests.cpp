@@ -452,6 +452,41 @@ void narrowColorFrame() {
           "a clipped dim side and orange foot cannot complete a frame");
 }
 
+// At a 56 px pitch, shifting thin strokes by one pixel can put the centre
+// sample in the gap between a confident match and a new symbol.
+void offsetColorFrame() {
+    constexpr int w=560,h=1008,y=448;
+    std::vector<uint8_t> pixels(w*h*4,255);
+    auto rect=[&](int x,int top,int width,int height,int rgb){
+        for(int j=top;j<top+height;++j)for(int i=x;i<x+width;++i){
+            auto* p=pixels.data()+4*(j*w+i);
+            p[0]=rgb>>16;p[1]=rgb>>8;p[2]=rgb;
+        }
+    };
+    rect(0,0,w,h,0x41a78f);
+    rect(28,784,504,9,0x6b6660);
+    rect(28,793,504,74,0x55514d);
+    auto scan=[&](int spacing,bool marked,int shift){
+        rect(114,y-26,52,52,0xf5ffcd);
+        rect(254,y-26,52,52,marked?0xe7b413:0xf5ffcd);
+        if(marked){
+            rect(256,y-24,48,24,0xd7eeff);
+            rect(256,y,48,24,0x91cce4);
+        }
+        for(int cx:{140,280+shift})for(int dx:{-spacing,0,spacing})
+            rect(cx+dx-1,y-18,3,36,0);
+        return tiles::read(pixels.data(),w,h);
+    };
+    check(scan(6,false,1).error=="unknown","ordinary icons still require a direct match");
+    check(scan(5,true,1).error=="unknown","one matching offset cannot identify a recoloring tile");
+    const auto centered=scan(6,true,0);
+    check(centered.error.empty() && centered.cards.size()==2 && centered.patterns.size()==1 &&
+          centered.cards[0].marked!=centered.cards[1].marked,"one ordinary and one recoloring copy");
+    for(int shift:{-1,1})
+        check(tiles::serialize(scan(6,true,shift))==tiles::serialize(centered),
+              "recover a shifted recoloring glyph without moving the tile or learning another icon");
+}
+
 // The green base of a tile in the preceding row can hide half or all
 // of the top rail. The gold at the bottom is still two or three pixels wide.
 void coveredColorFrames() {
@@ -898,6 +933,7 @@ int main() {
     offlineTenTests();
     tintedLightning();
     narrowColorFrame();
+    offsetColorFrame();
     coveredColorFrames();
     hiddenSpecials();
     customPatterns();

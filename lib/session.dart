@@ -283,7 +283,7 @@ class Play {
           .add(Uint8List.sublistView(b.patterns, (i - 1) * _bytes, i * _bytes));
     }
     final data = patches.toBytes();
-    final match = old > 0 && ordinary.isNotEmpty
+    var joint = old > 0 && ordinary.isNotEmpty
         ? matchPatterns(bank, data)
         : [0, for (int i = 0; i < ordinary.length; i++) old + i + 1];
     Never reject(String cause, Iterable<int> faces) {
@@ -297,15 +297,17 @@ class Play {
       throw 'patterns';
     }
 
-    if (match == null) {
+    if (joint == null) {
       // Only repeat the lookup for failed frames. A joint match can fail
       // even when each icon matches by itself, if two use the same ID.
       final seen = <int, int>{};
+      final individual = [0];
       final uncertain = <int>{};
       final collisions = <int>{};
       for (final (i, face) in ordinary.indexed) {
         final patch = Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes);
         final id = matchPatterns(bank, patch)?.last;
+        individual.add(id ?? 0);
         if (id == null) {
           uncertain.add(face);
         } else if (id <= old) {
@@ -315,8 +317,32 @@ class Play {
         }
       }
       if (collisions.isNotEmpty) reject('collision', collisions);
-      reject('ambiguous', uncertain);
+      // Only a single complete sample in the native uncertainty band
+      // can be rescued by the independent scale and colour check. A
+      // second plausible reference or an occupied ID is still a conflict.
+      if (uncertain.length != 1 ||
+          !complete.contains(uncertain.single) ||
+          !b.valid ||
+          b.offBoard) reject('ambiguous', uncertain);
+      final i = individual.indexOf(0, 1);
+      final sample = Uint8List.sublistView(data, (i - 1) * _bytes, i * _bytes);
+      for (var id = 1; id <= old; id++) {
+        final ref = Uint8List.sublistView(bank, (id - 1) * _bytes, id * _bytes);
+        final single = matchPatterns(ref, sample)?.last;
+        final scaled = scaledPatternPair(ref, sample);
+        if (single == 2 && !scaled) continue;
+        if (single != null ||
+            !scaled ||
+            individual[i] != 0 ||
+            _legacyBolts.contains(id)) reject('ambiguous', uncertain);
+        individual[i] = id;
+      }
+      if (individual[i] == 0) reject('ambiguous', uncertain);
+      final occupied = seen[individual[i]];
+      if (occupied != null) reject('collision', [occupied, uncertain.single]);
+      joint = individual;
     }
+    final match = joint;
     // A full tile and its rotating panel may both be new in one frame.
     // Prefer the ordinary sample on first sight. Never join two existing
     // IDs, two ordinary faces, or a panel with more than one possible peer.
@@ -446,6 +472,8 @@ class _Game {
   bool _reviveOverride = false;
   bool _reviveUncertain = false;
   final rotating = <int>{};
+  // Window-local only, while the verified copy remains in the tray.
+  final _panelInTray = <int, int>{};
   void reset() {
     waitingForSecond = false;
     engine.forgetWindow(play._window);
@@ -459,6 +487,61 @@ class _Game {
     _reviveUncertain = false;
     stock.updateAll((_, __) => true);
     rotating.clear();
+    _panelInTray.clear();
+  }
+
+  // A failed single pick can expose a panel/ordinary duplicate in an older
+  // gallery. Never merge stored IDs. Both the live tray pixels and exactly
+  // one reference must corroborate the one missing board tile.
+  int? _panelPick(Map result, Board b, List<int> hand, Uint8List proposed) {
+    final diff = result['comparison'];
+    if (result['outOfSync'] != true ||
+        diff is! Map ||
+        diff['reason'] != 'board' ||
+        !b.valid ||
+        b.offBoard ||
+        hand.isEmpty ||
+        hand.length >= 7 ||
+        result['awaitingMove'] == true ||
+        diff['lost'].length != 1 ||
+        diff['revealed'].length > 1 ||
+        diff['before'].length < 4) return null;
+    final lost = diff['lost'].single as List;
+    final from = lost[2] as int, to = hand.last;
+    final old = List<int>.from(diff['beforeTray']);
+    if (lost[3] != 'board' ||
+        from == to ||
+        from < 1 ||
+        to < 1 ||
+        from * patternBytes > play.bank.length ||
+        to * patternBytes > proposed.length ||
+        play._legacyBolts.contains(from) ||
+        play._legacyBolts.contains(to) ||
+        old.contains(from) ||
+        old.contains(to) ||
+        old.length + 1 != hand.length ||
+        old.indexed.any((e) => e.$2 != hand[e.$1]) ||
+        diff['before'].any((c) => c[2] == to) ||
+        diff['after'].any((c) => c[2] == from || c[2] == to)) return null;
+    if (diff['revealed'].isNotEmpty) {
+      final next = diff['revealed'].single as List;
+      if (next[3] != 'board' ||
+          (next[0] - lost[0]).abs() >= diff['pitch'] ||
+          (next[1] - lost[1]).abs() >= diff['pitch']) return null;
+    }
+    Uint8List sample(Uint8List data, int id) =>
+        Uint8List.sublistView(data, (id - 1) * patternBytes, id * patternBytes);
+    final original = sample(play.bank, from);
+    final cleaned = cleanPanelMargin(original);
+    if (cleaned == null ||
+        !panelCopy(original, cleaned, sample(b.patterns, b.hand.last)))
+      return null;
+    for (var id = 1; id * patternBytes <= proposed.length; id++) {
+      if (id == from) continue;
+      if (panelCopy(original, cleaned, sample(proposed, id)) != (id == to))
+        return null;
+    }
+    return from;
   }
 
   static bool near(Map c, Map d, double p) =>
@@ -548,6 +631,15 @@ class _Game {
       });
     }
     final hand = [for (final f in b.hand) ids[f]];
+    for (final pair in _panelInTray.entries) {
+      if (!hand.contains(pair.key) || hand.contains(pair.value)) continue;
+      for (var i = 0; i < hand.length; i++) {
+        if (hand[i] == pair.key) hand[i] = pair.value;
+      }
+      for (final c in cards) {
+        if (c['face'] == pair.key) c['face'] = pair.value;
+      }
+    }
     final visible = cards.where((c) => c['parents'].isEmpty as bool).toList();
     if (waitingForSecond) {
       // A menu can also take the player back to the saved game. Never
@@ -732,7 +824,22 @@ class _Game {
       if (options['returned'] == true) 'returned': true,
       'colorFaces': colors.toList()..sort(),
     };
-    final output = timed(PlanStage.score, () => engine.evaluate(input));
+    final output = timed(PlanStage.score, () {
+      final first = engine.evaluate(input);
+      if (spent.isNotEmpty || nextPending || correction != null) return first;
+      final source = _panelPick(first, b, hand, proposed);
+      if (source == null) return first;
+      // Run all normal tray, exposure and map checks again. A failed
+      // retry must leave the original evidence and diagnostic intact.
+      final corrected = [...hand]..last = source;
+      final retry =
+          engine.evaluate({...input, 'tray': corrected, 'undoFace': source});
+      if (retry['outOfSync'] == true) return first;
+      _panelInTray[hand.last] = source;
+      hand.last = source;
+      input['undoFace'] = nextUndo = source;
+      return retry;
+    });
     if (output['comparison'] case final Map comparison) {
       // The ID-to-pattern mapping is local to this observation. Export the
       // small RGB samples with the warning without accepting new patterns.
@@ -754,6 +861,7 @@ class _Game {
       pending = saved['pendingShuffle'] == true;
     }
     if (output['outOfSync'] != true) {
+      _panelInTray.removeWhere((_, id) => !hand.contains(id));
       if ((output['recovered'] as int? ?? 0) > 1 ||
           output['resumedVisible'] == true) {
         nextUndo = null;
@@ -764,6 +872,7 @@ class _Game {
         nextPending = false;
         nextUndo = null;
         rotating.clear();
+        _panelInTray.clear();
         colors
           ..clear()
           ..addAll(visible

@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 // The planner receives only screen observations, remembered faces and item counts.
 function position(view) {
     const cards=view.cards, byId=new Map(cards.map((c,i)=>[c.id,i]));
@@ -120,17 +121,17 @@ export function decide(view,mode,reportScores=null) {
     const g=position(view),{cards,held,ready,best}=g;
     const clears=ready.filter(i=>held[cards[i].face]===2);
     const ordinaryClear=best(clears.filter(i=>!cards[i].gold));
-    const gold=ready.filter(i=>cards[i].gold && (load<6 || held[cards[i].face]===2 || view.collected===9));
+    const gold=ready.filter(i=>cards[i].gold && (load<6 || held[cards[i].face]===2 || boltsNeeded(view)===1));
     gold.sort((a,b)=>cards[a].gold-cards[b].gold || g.score(b)-g.score(a));
     const candidate=gold[0];
-    const cash=candidate!==undefined && (held[17]===2 || view.collected===9);
+    const cash=candidate!==undefined && (held[17]===2 || boltsNeeded(view)===1);
     const conflict=candidate!==undefined && held[17]!==2 && ordinaryClear!==null;
-    const zone=view.collected===9?'tenth':load>=5?'tight':'room';
+    const zone=boltsNeeded(view)===1?'final':load>=5?'tight':'room';
     const info=conflict?{zone,load,collected:view.collected,timer:cards[candidate].gold,
                          gold:cards[candidate].id,clear:cards[ordinaryClear].id}:null;
     // In a real conflict each variant makes its explicit, reproducible choice.
     const rush=mode==='rush' || (mode==='balanced' && (cash ||
-        (load<=4 && (cards[candidate]?.gold<=2 || held[17]===1 || view.collected>=7))));
+        (load<=4 && (cards[candidate]?.gold<=2 || held[17]===1 || boltsNeeded(view)<=3))));
     if(candidate!==undefined && (rush || (held[17]===2 && mode!=='clear')))
         return {action:cards[candidate].id,info};
     if(conflict) return {action:cards[ordinaryClear].id,info};

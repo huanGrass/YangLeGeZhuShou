@@ -298,6 +298,74 @@ function measuredStep(c,t,pitch) {
         b.every(([x,y],i)=>x+dx===a[i+1][0] && y+dy===a[i+1][1]);
 }
 
+// On a bent stack the visible stripes can be traced from the other end.
+// Require the whole prefix to survive, with one segment lost at the bend's
+// far end and an independent one-eighth-tile displacement on that axis.
+function shortenedTurn(c,t,pitch,anchors){
+    const a=c.stack?.path, b=t.stack?.path;
+    if(!validPath(a) || !validPath(b) || c.stack.remaining!==a.length ||
+       t.stack.remaining!==b.length || a.length!==b.length+1 ||
+       !b.every((p,i)=>same(p,a[i])))return false;
+    const [u,v]=a[1], dx=a.at(-1)[0]-a.at(-2)[0], dy=a.at(-1)[1]-a.at(-2)[1];
+    const step=([x,y])=>Math.abs((t.x-c.x-x)/pitch-dx/8)<.035 &&
+        Math.abs((t.y-c.y-y)/pitch-dy/8)<.035;
+    if(u*dx+v*dy!==0 || !step([0,0]) || !anchors.every(step))return false;
+    let turned=false;
+    for(let i=1;i<a.length;i++){
+        const x=a[i][0]-a[i-1][0], y=a[i][1]-a[i-1][1];
+        if(x===dx && y===dy)turned=true;
+        else if(turned || x!==u || y!==v)return false;
+    }
+    return true;
+}
+
+export function recoverStackTurn(game,input){
+    const old=game.frame?.view, s=game.session;
+    if(!old || game.matched || !game.awaitingMove || game.simulating || game.paid ||
+       game.pendingRepeat || game.history?.pendingReveal!=null || s.activeGold ||
+       game.frame.reading || game.frame.passive || input.confirmPick!=null ||
+       input.victory || input.spent?.length || input.pendingShuffle || input.inferredRevival ||
+       old.tray.length>=7 || input.tray.length>=7 || old.tray.includes(17) ||
+       Math.abs(input.pitch-s.pitch)>s.pitch*.02)return null;
+    // Late joins mask revival (and dimmed buttons) for scoring. Compare
+    // the actual readings; an unchanged mask is not a spent item.
+    if(!!old.reviveUncertain!==!!input.reviveUncertain ||
+       !same(old.dimmedItems??[],input.dimmedItems??[]) ||
+       Object.keys(s.items).some(k=>!!old.items[k]!==!!input.items[k] ||
+          (!old.reviveUncertain && !!s.items[k]!==!!input.items[k])))return null;
+    const top=c=>!c.parents.length;
+    const left=new Set(input.cards.filter(top));
+    const anchors=[];
+    let card=null, replacement=null;
+    for(const [index,c] of old.cards.entries()){
+        if(!top(c))continue;
+        const distance=t=>Math.max(Math.abs(c.x-t.x),Math.abs(c.y-t.y))/s.pitch;
+        const peers=[...left].filter(t=>distance(t)<.20);
+        if(peers.length!==1)return null;
+        const [t]=peers;
+        left.delete(t);
+        if(!!c.reserve!==!!t.reserve || !!c.blind!==!!t.blind || !!c.marked!==!!t.marked ||
+           [c,t].some(p=>!p.face || p.face>16 || p.gold!=null || p.stack?.bolts?.length))return null;
+        if(distance(t)<.035){
+            // project() also requires legal recolouring after a triple.
+            if(c.face!==t.face && (!c.marked || c.reserve || c.blind))return null;
+            if(c.stack?.remaining!==t.stack?.remaining || c.rim?.count!==t.rim?.count)return null;
+            if(!c.blind && !c.reserve && !c.marked)anchors.push([t.x-c.x,t.y-c.y]);
+            continue;
+        }
+        if(card || !c.blind || c.reserve || c.marked || c.face!==t.face ||
+           !same(insert(old.tray,c.face),input.tray))return null;
+        card={index,value:c};
+        replacement=t;
+    }
+    if(!card || anchors.length<3 || left.size ||
+       !shortenedTurn(card.value,replacement,s.pitch,anchors))return null;
+    const frame=game.project(input,card.value);
+    if(!frame || (game.history?.original &&
+       game.history.missingReveals(frame.view,card.value).length))return null;
+    return {frame,card,hand:input.tray,slide:true};
+}
+
 // A transfer can settle while an ad hides the board. Require independent
 // button evidence, and only accept one ordering of the visible removals.
 // Never manufacture a screenshot for the missing intermediate hand.
@@ -322,6 +390,71 @@ function transferPath(from,to,removed,reserve,item){
         match={gap,item,hand,transferAt:before};
     }
     return match;
+}
+
+// Two visible, ordinary copies can complete a triple between captures.
+// The first pick cannot redraw the board. The second can change rotating
+// faces, so validate survivors by template slot, not by face alone.
+export function recoverColorPair(game,input){
+    const old=game.frame?.view, s=game.session, round=game.round;
+    if(!old || !game.matched || !s.mappedColor || game.simulating || game.paid ||
+       game.pendingRepeat || game.history?.pendingReveal!=null || input.confirmPick!=null ||
+       input.victory || input.pendingShuffle || input.spent?.length ||
+       input.reviveUncertain || input.inferredRevival || Math.abs(input.pitch-s.pitch)>4 ||
+       old.tray.length>5 || old.tray.length!==input.tray.length+1 ||
+       Object.keys(s.items).some(k=>!!s.items[k]!==!!input.items[k]))return null;
+    const face=old.tray.find(f=>!input.tray.includes(f));
+    if(!face || old.tray.filter(f=>f===face).length!==1 ||
+       !same(old.tray.filter(f=>f!==face),input.tray))return null;
+    const special=c=>c.gold!=null || c.stack?.bolts?.length || c.face>16;
+    if(old.tray.includes(17) || old.cards.some(special) || input.cards.some(special))return null;
+
+    const {colors}=s.world, {v,index}=s.observation;
+    const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<
+        (a.blind ? .035 : .06)*s.pitch;
+    const now=input.cards.filter(c=>!c.parents.length && !c.reserve);
+    const removed=[];
+    for(const [i,c] of old.cards.entries()){
+        if(c.parents.length || c.reserve || now.some(t=>near(c,t)))continue;
+        if(c.blind || c.marked || colors.known.has(c.slot) || c.face!==face)return null;
+        const observed=v.cards[index.indexOf(i)];
+        if(!observed?.ready || observed.face!==face)return null;
+        removed.push({card:c,id:observed.id});
+    }
+    if(removed.length!==2)return null;
+    const gap=trayWitness(old.tray,input.tray,removed);
+    if(!gap)return null;
+    const taken=new Set(round.taken);
+    for(const {card} of gap)taken.add(card.slot);
+    const frame=round.project({...input,pitch:s.pitch},taken);
+    if(!frame)return null;
+
+    // Projection checks the entire new surface. Reserve columns are not
+    // template slots, so independently require a one-to-one unchanged row.
+    const left=new Set(frame.view.cards.filter(c=>!c.parents.length));
+    let anchors=0,redrawn=false;
+    for(const c of old.cards){
+        if(c.parents.length || removed.some(r=>r.card===c))continue;
+        const peers=[...left].filter(t=>!!t.reserve===!!c.reserve && near(c,t) &&
+            (c.reserve || c.slot===t.slot));
+        if(peers.length!==1)return null;
+        const [t]=peers;
+        left.delete(t);
+        if(!c.face || !t.face || !!c.marked!==!!t.marked ||
+           c.stack?.remaining!==t.stack?.remaining || c.rim?.count!==t.rim?.count)return null;
+        if(c.face!==t.face){
+            if(c.reserve || c.blind || !c.marked || !colors.known.has(c.slot) ||
+               colors.fixed.has(c.slot))return null;
+            redrawn=true;
+        }else if(!c.reserve && !c.blind && !c.marked && !colors.known.has(c.slot))anchors++;
+    }
+    if(anchors<3 || (!redrawn && !left.size))return null;
+    for(const c of left){
+        if(c.reserve || c.blind || !c.face || (c.marked && !colors.known.has(c.slot)))return null;
+        const [x,y,,parents]=round.slots[c.slot];
+        if(!near(c,{x,y}) || !removed.some(r=>parents.includes(r.card.slot)))return null;
+    }
+    return {gap,frame};
 }
 
 export function checkGap(game,input,extended=false,problem=null,expected=null) {

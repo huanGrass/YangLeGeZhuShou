@@ -18,7 +18,7 @@ globalThis.advise = message => {
     if(setup){
         const round=new TemplateRound(setup.template,80);
         mode=setup.mode;
-        const cloud={mode,lightningAllowance:setup.lightningAllowance};
+        const cloud={mode,lightningAllowance:setup.lightningAllowance,lightningGoal:setup.lightningGoal};
         if(setup.reviewV1)cloud.reviewV1=setup.reviewV1;
         history={round,original:{cloud,world:{colors:setup.colors},supply:setup.supply}};
         hint=new PlayHint(view,history);
@@ -76,7 +76,8 @@ void main(List<String> args) {
             'colors',
             'supply',
             'reviewV1',
-            'lightningAllowance'
+            'lightningAllowance',
+            'lightningGoal'
           ])
             key: game[key]
         };

@@ -196,6 +196,8 @@ int tintedBoltTimer(const Image& im,int x,int y,int p){
     if(rows<6 || rows+spent<36 || last<18)return -1;
     return (rows*4+20)/41;
 }
+int knownMarkedFace(const Board& b,const Image& im,int x,int y);
+
 bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
                 std::vector<std::pair<int,int>>& lowerRails,std::set<int>& boltFaces){
     auto tileAt=[&](int x,int y){
@@ -210,8 +212,17 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
         // After payout the cream backing also passes the ordinary detector.
         // Keep its sample for corner matching, but remember what it represents.
         if(!marked && hit!=b.cards.end() && hit->face)boltFaces.insert(hit->face);
-        int f=marked?identify(b,sampleMarked(im,x,sampleY,p)):0;
-        if(marked && !f)return false;
+        int f=0;
+        if(marked){
+            const auto icon=sampleMarked(im,x,sampleY,p);
+            f=identify(b,icon);
+            if(!f){
+                // Nearby samples may confirm a borderline centre match.
+                // Never learn from an offset or switch to a distinct symbol.
+                f=knownMarkedFace(b,im,x,sampleY);
+                if(!f || distance(b.patterns[f-1].data(),icon.data())>=uncertainLimit)return false;
+            }
+        }
         Card c{x,y,p,f};
         c.marked=marked;c.bolt=!marked;c.timer=timer;
         c.reserve=tr.y-y<.155*tr.w && std::abs(x-im.w/2)<.16*tr.w;

@@ -335,7 +335,10 @@ export class Remaining {
         m.shape=shape;
         m.slots=positions;
         m.live=live.slice();
-        v.active=Math.max(v.cards.length+v.tray.length+1,this.total-s.cleared);
+        // The exact endgame solver needs every remaining card accounted
+        // for. A partial opening alone cannot prove that nothing is buried.
+        const left=this.total-s.cleared, count=v.cards.length+v.tray.length;
+        v.active=this.template && left===count ? left : Math.max(count+1,left);
         if(this.estimateDepth && this.path){
             // A payout changes the board, but the positions already dug
             // through still locate the deeper piles. Keep the fresh IDs.
@@ -348,10 +351,16 @@ export class Remaining {
         // After the random removal, two equally tall piles may still
         // protect very different numbers of cards. Use the surviving
         // descendants only as a weight, never as evidence for a route.
-        if(this.template)for(const j of positions.values()){
-            let below=0;
-            for(const k of shape.below[j])below+=live[k];
-            depth[j]+=2*Math.sqrt(below);
+        if(this.template){
+            // Reuse this count for post-reward scoring. Never change the
+            // original graph or infer a legal path from an estimated hole.
+            m.liveWork=new Uint16Array(live.length);
+            for(const j of positions.values()){
+                let below=0;
+                for(const k of shape.below[j])below+=live[k];
+                m.liveWork[j]=below;
+                depth[j]+=2*Math.sqrt(below);
+            }
         }
         m.pressure=(current=v)=>current.cards.map((c,i)=>{
             const j=positions.get(c.id);

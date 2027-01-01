@@ -177,9 +177,9 @@ function special(game,rules,key,fixture){
             'Expected one triple per rotating symbol');
     }
     check(slots.length===base.length&&base.filter(f=>!f).length===free.length,'Invalid deal');
-    // GoldBoard pays at ten. Mirror the public aggregate from the cloud map.
-    const lightningAllowance=rotating?undefined:base.concat(free).filter(f=>f===17).length-10;
-    check(rotating||lightningAllowance>=0,'Insufficient lightning cards');
+    const goal=fixture.lightningGoal??10;
+    const lightningAllowance=rotating?undefined:base.concat(free).filter(f=>f===17).length-goal;
+    check(rotating || (Number.isInteger(goal) && goal>0 && lightningAllowance>=0),'Invalid lightning goal');
     const supply={quotas:quotas(free,rotating?base:[])};
     // archive.dart writes both the anonymous quotas and a deal pool for
     // the simulator. Do not let a stale pool silently change the test.
@@ -187,7 +187,7 @@ function special(game,rules,key,fixture){
         'Special archive counts disagree with the deal pool');
     if(!rotating){
         check(base.every(f=>!f||f===17),'Unexpected fixed symbol');
-        supply.lightning={fixed:base.flatMap((f,i)=>f?[i]:[]),random:free.filter(f=>f===17).length,goal:10};
+        supply.lightning={fixed:base.flatMap((f,i)=>f?[i]:[]),random:free.filter(f=>f===17).length,goal};
     }
     const order=slots.map((_,i)=>i).sort((i,j)=>slots[i][3]-slots[j][3]||
         slots[i][1]-slots[j][1]||slots[i][0]-slots[j][0]);
@@ -198,7 +198,7 @@ function special(game,rules,key,fixture){
             const rng=random(id),deck=shuffle(free.slice(),rng);
             const state=new GoldBoard(g,{
                 words:Array.from({length:4},()=>Math.floor(rng()*2**32)),
-                faces:base.map(f=>f||deck.pop()),poolSize:free.length
+                faces:base.map(f=>f||deck.pop()),poolSize:free.length,goal
             });
             if(workerData.items)for(const k of itemKeys)if(!workerData.items.includes(k))state.left[k]=0;
             state.tokens=slots.map((_,i)=>i+1);
@@ -254,6 +254,10 @@ function special(game,rules,key,fixture){
                         state.step(slot+1);
                     }else state.step(action);
                     if(rotating&&state.active<before)redistribute(true);
+                    // Never score a run with a legacy simulator paying out
+                    // at a different count than the map supplied to the app.
+                    if(!rotating)check(state.triggers===Number(state.totalGold>=goal) &&
+                        state.totalGold<=goal,'GoldBoard must honor deal.goal='+goal);
                     if(state.triggers!==triggers)return state.bonusCards;
                 }
             };
@@ -319,14 +323,15 @@ async function simulate(){
                 const at=limits?.[j%limits.length];
                 const result=snapshots(decide,sim,template,{
                     kind,snapshot,measure,frames,previous,at,rules:mode,colors,auto:workerData.auto,
-                    lightningAllowance,supply,reviewV1,discoveryOrder:workerData['discovery-order']
+                    lightningAllowance,lightningGoal:layout.supply.lightning?.goal,supply,reviewV1,discoveryOrder:workerData['discovery-order']
                 });
                 if(unmapped)check(!checked,'Unexpected full-map review');
                 parentPort.postMessage({key,round:j,result:{id,...result,checked,changed}});
                 continue;
             }
             const round=new TemplateRound(template,80);
-            const history={round,original:{cloud:{mode,lightningAllowance},world:{colors},supply}};
+            const lightningGoal=layout.supply.lightning?.goal;
+            const history={round,original:{cloud:{mode,lightningAllowance,lightningGoal},world:{colors},supply}};
             if(reviewV1)history.original.cloud.reviewV1=reviewV1;
             let view=sim.observe();
             const hint=new PlayHint(view,history);
@@ -343,7 +348,7 @@ async function simulate(){
             checked=changed=0;
             const result={id,tape:[]};
             if(measure)result.times=[];
-            if(frames)Object.assign(result,{template,mode,colors,lightningAllowance,supply,frames:[]});
+            if(frames)Object.assign(result,{template,mode,colors,lightningAllowance,lightningGoal,supply,frames:[]});
             if(frames && reviewV1)result.reviewV1=reviewV1;
             while(sim.left){
                 check(result.tape.length<size+14,'Too many actions');

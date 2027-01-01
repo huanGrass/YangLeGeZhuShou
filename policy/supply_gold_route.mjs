@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 // Use connected components of the observed overlap graph. Ignore live status
 // here: a stack does not become a peripheral pile when its bridge is cleared.
 const regions=new WeakMap();
@@ -48,11 +49,11 @@ export function rewardEstimate(v,memory) {
     return {places,faceValue};
 }
 
-// Short public search to reach the tenth gold before spending another item.
+// Short public search to reach the final gold before spending another item.
 // Use only the observed faces, visible timers and known overlap graph. A
 // hidden blocker makes a route unavailable until it can actually be seen.
 export function routeToBonus(v,memory,plan,report=null) {
-    const need=10-v.collected, cards=v.cards, n=cards.length;
+    const need=boltsNeeded(v), cards=v.cards, n=cards.length;
     if(need<1 || need>(plan.need??2) || v.tray.length>=7 || n>96) return null;
     const gold=cards.map(c=>!c.reserve && (c.gold>0 ||
         (!c.ready && c.face===17 && v.items.shuffle && c.id!==v.lastUndo)));
@@ -94,10 +95,10 @@ export function routeToBonus(v,memory,plan,report=null) {
             if(parents[i]===null || (bits[i]&s.mask) || (parents[i]&~s.mask) || (!step && c.id===v.lastUndo)) continue;
             const mask=s.mask|bits[i], count=s.count+Number(s.ticks[i]>0);
             const load=s.load+(s.held[f]===2?-2:1);
-            // A natural triple is reflected in load. A live tenth tile
+            // A natural triple is reflected in load. A live final tile
             // pays out on this move, including when it occupies slot seven.
             if(load>=7 && (count!==need || (!v.items.revive &&
-                !(v.collected===9 && c.gold>0)))) continue;
+                !(need===1 && c.gold>0)))) continue;
             const first=s.first??c.id;
             const hand=s.held.slice();
             hand[f]=(hand[f]+1)%3;

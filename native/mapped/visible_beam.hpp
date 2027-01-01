@@ -47,14 +47,16 @@ struct VisibleBeam {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-        constexpr int extra = 4;
-        double in[header + stride * limit + extra];
+        double in[header + stride * limit + 5];
         if (!data || bytes > sizeof(in) || bytes % sizeof(double)) return unsupported;
         const int words = int(bytes / sizeof(double));
-        // Four trailing words make a timed request incompatible with
-        // older hosts, which will return unsupported and run the JS beam.
-        const bool timed = (words - header) % stride == extra;
-        const int end = timed ? words - extra : words;
+        // Legacy timed requests have four extra words. The fifth carries
+        // an explicit target and makes older hosts fall back to JS.
+        if (words <= header) return unsupported;
+        const int extra = (words - header) % stride;
+        if (extra && extra != 4 && extra != 5) return unsupported;
+        const bool timed = extra != 0;
+        const int end = words - extra;
         if (end <= header || (end - header) % stride) return unsupported;
         const int n = (end - header) / stride;
         std::memcpy(in, data, bytes);
@@ -71,9 +73,11 @@ struct VisibleBeam {
         root.one = u32(in[4]);
         root.two = u32(in[5]);
         root.load = int(in[6]);
-        if (timed && (!integer(in[end], 9) || !integer(in[end + 1], 1))) return unsupported;
+        if (extra == 5 && (!integer(in[end + 4], S) || !in[end + 4])) return unsupported;
+        const int goal = extra == 5 ? int(in[end + 4]) : 10;
+        if (timed && (!integer(in[end], goal - 1) || !integer(in[end + 1], 1))) return unsupported;
         root.collected = timed ? int(in[end]) : 0;
-        const bool finalTimer = timed && root.collected == 9;
+        const bool finalTimer = timed && root.collected + 1 == goal;
         const bool revive = timed && in[end + 1] != 0;
         const double takeGold = timed ? in[end + 2] : 0;
         const double missGold = timed ? in[end + 3] : 0;
@@ -142,7 +146,7 @@ struct VisibleBeam {
                     const int load = s.load + ((s.two & bit) ? -2 : 1);
                     const bool collect = timed && (t.timer & (s.timers[0] | s.timers[1] |
                                                               s.timers[2] | s.timers[3]));
-                    const bool payout = collect && s.collected == 9;
+                    const bool payout = collect && s.collected + 1 == goal;
                     if (load >= cap && !(payout && (revive || (finalTimer && t.ticking)))) continue;
                     Route v;
                     v.load = load;

@@ -5,13 +5,16 @@ import {HintSession} from '../../policy/screen_hint_session.mjs';
 import {Remaining} from '../../policy/screen_structure.mjs';
 import {TemplateRound} from '../../policy/screen_template.mjs';
 import {prepareShape} from '../../policy/gold_open_play.mjs';
+import {prepareWork} from '../../policy/supply_policy.mjs';
 import {templateSupply,unseenLimits} from '../../policy/cloud_map.mjs';
 import {remainingDeck} from '../../policy/gold_frontier.mjs';
 import {compareExits} from '../../policy/supply_escape.mjs';
 import {ColorPlan} from '../../policy/screen_color.mjs';
 import {verifyProbe} from '../../policy/tray_forecast.mjs';
 import {paidBoardSource} from '../../policy/pick_recovery.mjs';
-import {retainedReserves,supplyGoldForShape} from '../../policy/screen_gold.mjs';
+import {planFixedBolts,retainedReserves,supplyGoldForShape} from '../../policy/screen_gold.mjs';
+import {immediateReward} from '../../policy/lightning.mjs';
+import {GoldMemory} from '../../policy/screen_gold_memory.mjs';
 import {profiles} from '../../policy/review_profiles.mjs';
 import {chooseReview} from './choose_review.mjs';
 import {calibrationSlots,describe} from './calibrate.mjs';
@@ -19,6 +22,126 @@ import {calibrationSlots,describe} from './calibrate.mjs';
 const sequence=Array.from({length:24},(_,i)=>[i,0,i===4?2:1]);
 const blockers=sequence.map((_,i)=>i?[i-1]:[]);
 const shape=prepareShape({sequence,blockers});
+{
+    const bolt={id:2,face:17,ready:true,reserve:false,gold:2,parents:[]};
+    const v={cards:[bolt,{id:1,face:6,ready:true}],lightningGoal:12,collected:11,tray:[1,2,3,4,5]};
+    for(const pick of [null,'shuffle','undo','move_out'])assert.equal(immediateReward(v,pick),2);
+    assert.equal(immediateReward(v,1),null);
+    assert.equal(immediateReward({...v,tray:[1,2,3,4,5,7]},1),2);
+    assert.equal(immediateReward({...v,tray:[1,2,3,4,6,6]},1),null);
+    assert.equal(immediateReward(v,2),null);
+    for(const changes of [{gold:0},{gold:5},{gold:1.5},{reserve:true},{forecast:true},
+        {face:3},{ready:false,parents:[1]}])
+        assert.equal(immediateReward({...v,cards:[{...bolt,...changes}]},null),null);
+    for(const changes of [{lastUndo:2},{collected:10},{collected:12},{tray:[1,2,3,4,5,6,7]}])
+        assert.equal(immediateReward({...v,...changes},null),null);
+    const room={...v,tray:[1,2,3]};
+    assert.equal(immediateReward(room,1),null);
+    const urgent={...room,cards:[{...bolt,gold:1},room.cards[1]]};
+    assert.equal(immediateReward(urgent,1),2);
+    assert.equal(immediateReward(urgent,1,1),null);
+    assert.equal(immediateReward(urgent,null,1),2);
+    assert.equal(immediateReward(urgent,1,3),2);
+}
+{
+    const planner={memory:{shape,paid:false},decide:()=>null};
+    const timers={take:0,miss:0,urgent:{take:4,miss:12}};
+    const approach={hidden:2,guard:31,saveUndo:false};
+    const gold=supplyGoldForShape(shape,{timers,approach},[],null,planner);
+    const v={active:144,collected:9,lightningGoal:12,items:{revive:true,move_out:true},cards:[],tray:[]};
+    for(const [changes,close] of [[{},false],[{active:135},true],[{items:{}},true],
+        [{active:120,collected:8},false],[{active:120,collected:10},true],
+        [{active:120,lightningGoal:10},false],[{active:120,collected:12},false]]){
+        gold.decide({...v,...changes});
+        assert.equal(planner.options.clock,close?timers.urgent:timers);
+        assert.equal(planner.options.hidden,close?2:undefined);
+        assert.equal(planner.options.saveUndo,close?false:undefined);
+    }
+    planner.memory.paid=true;
+    gold.decide({...v,active:120});
+    assert.equal(planner.options.hidden,undefined);
+    assert.equal(planner.options.clock,undefined);
+}
+{
+    const memory={shape:prepareWork({...shape}),partial:true,slots:new Map(),pressure:v=>v.cards.map(()=>1)};
+    const route=supplyGoldForShape(shape,{chase:{need:1}},[],null,{memory,decide:()=>null});
+    const v={tray:[],items:{},collected:11,lightningGoal:12,
+        cards:[{id:3,ready:true,face:17,gold:1,parents:[]}]};
+    assert.equal(route.decide(v),3);
+    assert.equal(route.rewardStart,3);
+    route.decide({...v,cards:[]});
+    assert.equal(route.rewardStart,null);
+}
+{
+    // With five singles a new timer could still pay out on pick seven.
+    // Only the first tile can expose an unknown card in one click.
+    const graph=prepareWork(prepareShape({sequence:[[1,0,1],[2,0,1],[3,0,1]],blockers:[[],[],[0]]}));
+    const memory={shape:graph,live:[1,1,1],slots:new Map([[1,0],[2,1],[3,2]])};
+    const gold=new GoldMemory({slots:graph.sequence},90);
+    const cards=[1,2].map(id=>({id,ready:true,face:5+id,parents:[]}));
+    const v={tray:[1,2,3,4,5],items:{},lightningGoal:12,collected:11,cards};
+    gold.observe(v,[0,1]);
+    assert.equal(gold.lastChance(v,memory),1);
+    assert.equal(gold.lastChance({...v,collected:10},memory),null);
+    assert.equal(gold.lastChance({...v,lightningGoal:10,collected:9},memory),null);
+    assert.equal(gold.lastChance({...v,collected:8,tray:[1,1,2,3,4]},memory),null);
+    assert.equal(gold.lastChance({...v,lastUndo:1},memory),null);
+    assert.equal(gold.lastChance({...v,items:{revive:true}},memory),null);
+    assert.equal(gold.lastChance({...v,tray:[...v.tray,6]},memory),null);
+    assert.equal(gold.lastChance({...v,cards:[...cards,{id:3,ready:false,face:8,parents:[1]}]},memory),null);
+}
+{
+    const memory={shape:prepareShape({
+        sequence:[[1,0,1],[2,0,1],[3,0,1],[4,0,1]],
+        blockers:[[],[],[0,1],[2]]
+    }),live:Uint8Array.of(1,1,1,1),slots:new Map([[1,0],[2,1],[3,2],[4,3]])};
+    const session={base:{memory},complete:true,lightningGoal:12,supply:{lightning:{fixed:[2]}}};
+    const a={id:1,face:3,ready:true,parents:[]}, b={...a,id:2};
+    const v={items:{shuffle:1},cards:[a,b],collected:10};
+    const plan=planFixedBolts(v,session);
+    assert.equal(plan.cards.length,3);
+    assert.deepEqual(plan.cards[2],{id:3,face:17,parents:[1,2],ready:false,gold:0,
+        reserve:false,blind:false,forecast:true});
+    assert.equal(plan.collected,10);
+    assert.deepEqual(v.cards,[a,b]);
+    assert.equal(planFixedBolts(plan,session),plan);
+    for(const changes of [{complete:false},{lightningGoal:10},{remaining:{}},{supply:null}])
+        assert.equal(planFixedBolts(v,{...session,...changes}),v);
+    for(const changes of [{items:{shuffle:0}},{lastUndo:3},{cards:[a]},
+        {cards:[a,{...b,face:0}]},{cards:[a,b,{id:3,face:4}]}]){
+        const view={...v,...changes};
+        assert.equal(planFixedBolts(view,session),view);
+    }
+    memory.live[1]=0;
+    assert.deepEqual(planFixedBolts({...v,cards:[a]},session).cards[1].parents,[1]);
+    memory.live[0]=0;
+    assert.equal(planFixedBolts(v,session),v);
+}
+{
+    // The reward removed the middle of a pile. The top still covers
+    // one tile. A visible reserve counts toward the exact endgame.
+    const stack=prepareWork(prepareShape({
+        sequence:[[0,0,1],[1,0,1],[2,0,1]],blockers:[[],[0],[0,1]]
+    }));
+    const remaining=Object.assign(Object.create(Remaining.prototype),{
+        template:true,total:6,shape:stack,live:Uint8Array.of(1,0,1),
+        locate:c=>c.x,buckets:new Map([[0,[0]],[2,[2]]])
+    });
+    const cards=[{x:0,id:1,parents:[],ready:true},{x:2,id:2,parents:[1]},
+        {id:3,reserve:true,parents:[],ready:true}];
+    const memory={pressure:()=>[0,0,0]};
+    const v={cards,tray:[]};
+    const observe=cleared=>remaining.observe({base:{memory},cleared},{cards},{v,index:[0,1,-1]});
+    observe(0);
+    assert.equal(v.active,6);
+    assert.equal(memory.liveWork[0],1);
+    assert.equal(stack.work[0],2);
+    observe(3);
+    assert.equal(v.active,3);
+    remaining.template=false;
+    observe(3);
+    assert(v.active>3);
+}
 {
     // Symbol 13 and symbol 4 rotate. The cloud has one exclusive symbol
     // but cannot tell us which number it has on this device.
@@ -300,6 +423,12 @@ function session(plan,key=layout){
         cloud:{mode:'gold',lightningAllowance:2}};
     s.supply=templateSupply(original,24);
     assert.equal(s.supply,original.supply);
+    const withGoal=goal=>templateSupply({
+        supply:{...s.supply,lightning:{...lightning,goal}},
+        cloud:{mode:'gold',lightningAllowance:12-goal}
+    },24);
+    assert.equal(withGoal(12).lightning.goal,12);
+    for(const goal of [0,-1,12.5,13,'12'])assert.equal(withGoal(goal),null);
     for(const fixed of [[1,1],[-1,2],[0,24],[1],null])
         assert.equal(templateSupply({...original,
             supply:{...s.supply,lightning:{...lightning,fixed}}},24),null);

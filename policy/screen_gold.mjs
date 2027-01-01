@@ -1,7 +1,32 @@
+import {boltsNeeded} from './lightning.mjs';
 import {SupplyPolicy} from './supply_policy.mjs';
 import {ScreenLayers} from './gold_screen_layers.mjs';
 import {liveLayers} from './gold_live_layers.mjs';
 import {routeToBonus,rewardEstimate,rewardWeights} from './supply_gold_route.mjs';
+
+// A matched map can name a fixed bolt before any of its pixels are visible.
+// Only the route planner gets this extra blocked tile. The original view
+// still owns all selections, counters, confirmations and saved observations.
+export function planFixedBolts(v,session) {
+    const fixed=session.supply?.lightning?.fixed;
+    if(session.lightningGoal!==12 || !session.complete || !fixed?.length ||
+       !v.items.shuffle || session.remaining)return v;
+    const {live,slots,shape}=session.base.memory;
+    const known=new Map(v.cards.map(c=>[c.id,c]));
+    let cards;
+    for(const position of fixed){
+        const id=position+1, slot=slots.get(id);
+        if(!live[slot] || id===v.lastUndo || known.has(id))continue;
+        const parents=shape.blockers[slot].filter(j=>live[j]).map(j=>shape.sequence[j][0]);
+        // Never fill an unknown blocker or interpret an absent top as a timer.
+        if(!parents.length || parents.length>6 || parents.some(p=>!known.get(p)?.face))continue;
+        const bolt={id,face:17,parents,ready:false,gold:0,blind:false,reserve:false,forecast:true};
+        cards??=v.cards.slice();
+        cards.push(bolt);
+        known.set(id,bolt);
+    }
+    return cards?{...v,cards}:v;
+}
 
 // The bonus takes matching board tiles first. A copy still on the board
 // proves that no reserve was needed for this symbol. Otherwise, even the
@@ -116,7 +141,7 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
     const afterReward={...options,cover:0,late:{...options.late,revive:true},...options.afterReward};
     const geometry=options.reward?.geometry;
     let screen=null;
-    let expired=0;
+    let expired=0, rewardStart=null;
     function record(view,action) {
         const paid=policy.memory.paid;
         if(screen) {
@@ -135,11 +160,13 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
     }
     return {
         get expired(){return expired;},
+        get rewardStart(){return rewardStart;},
         record(v,a) {
             if(opening && !policy.memory.paid) opening.record(v,a);
             record(v,a);
         },
         decide(v,reportScores=null) {
+            rewardStart=null;
             if(opening && !policy.memory.paid) {
                 policy.memory.sync(v);
                 return opening.decide(v).action;
@@ -162,33 +189,40 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
                 const current=policy.memory.shape;
                 if(options.planGold?.limit==='auto' && current!==shape)
                     limit=goldAllowance(current);
-                const timing=urgent && expired>=limit ? urgent : normal;
-                policy.options=policy.memory.paid ? afterReward : timing;
+                const need=boltsNeeded(v);
+                const closing=options.approach && !policy.memory.paid && v.lightningGoal===12 &&
+                    need>0 && need<=3 && (v.active<=135 || (!v.items.revive && !v.items.move_out));
+                const timing=urgent && (expired>=limit || closing) ? urgent : normal;
+                policy.options=policy.memory.paid ? afterReward :
+                    closing ? {...timing,...options.approach} : timing;
                 if(options.balance && current!==shape)
                     policy.options={...policy.options,center:openingBalance(current)};
             }
             const pick=policy.decide(v,model,reportScores);
             if(policy.memory.paid || v.tray.length===7) return pick;
             const chase=options.chase;
-            if(chase && v.collected>=10-chase.need &&
+            if(chase && boltsNeeded(v)<=chase.need &&
                (typeof pick==='string' || v.tray.length>=(chase.load??0))) {
                 const planned=routeToBonus(v,policy.memory,chase,reportScores);
-                if(planned!==null) return planned;
+                if(planned!==null) {
+                    rewardStart=planned;
+                    return planned;
+                }
             }
             const gold=v.cards.filter(c=>c.gold && c.ready).sort((a,b)=>a.gold-b.gold);
-            if(!gold.length && v.collected===9 && options.reward?.prepare)
+            if(!gold.length && boltsNeeded(v)===1 && options.reward?.prepare)
                 return prepareReward(v,policy.memory,options.reward,false,reportScores)??pick;
             if(!gold.length) return pick;
             const held=v.tray.filter(f=>f===17).length;
             // Optional policy for a deadline that the ordinary beam ignores.
             // Use the visible countdown and prior misses, never a hidden gold count.
             const deadline=options.deadline;
-            if(deadline && v.collected<9 && expired>=deadline.after && expired<=(deadline.until??Infinity) &&
+            if(deadline && boltsNeeded(v)>1 && expired>=deadline.after && expired<=(deadline.until??Infinity) &&
                 gold[0].gold<=deadline.ticks && typeof pick==='number' &&
                 (held===2 || v.tray.length<=(v.items.revive?deadline.funded:deadline.spent))) {
                 return gold[0].id;
             }
-            if(v.collected===9) {
+            if(boltsNeeded(v)===1) {
                 if(gold.at(-1).gold>1 && v.tray.length<6)
                     return prepareReward(v,policy.memory,options.reward??{},true,reportScores)??gold[0].id;
                 return gold[0].id;
@@ -200,12 +234,12 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
             // reward is close. Only the publicly collected count is known.
             if(options.planGold && expired<limit) {
                 if((held===2 && options.planGold.pairs) ||
-                   (v.collected>=options.planGold.forceAt && v.tray.length<=(options.goldLoad??4)))
+                   (boltsNeeded(v)<=options.planGold.forceWithin && v.tray.length<=(options.goldLoad??4)))
                     return gold[0].id;
                 return pick;
             }
             if(held===2 || (v.tray.length<=(options.goldLoad??4) &&
-                (gold[0].gold<=(options.ticks??2) || held && !options.ticks || v.collected>=7))) return gold[0].id;
+                (gold[0].gold<=(options.ticks??2) || held && !options.ticks || boltsNeeded(v)<=3))) return gold[0].id;
             return pick;
         }
     };

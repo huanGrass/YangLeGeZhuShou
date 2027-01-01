@@ -107,6 +107,136 @@ void main() {
 
   Json reserve(int column, int face) =>
       card(340 + 110 * column, 1210, face)..['reserve'] = true;
+
+  for (final transfer in [null, 'move_out', 'revive']) {
+    test(
+        'two ordinary picks reveal tiles and redraw a color map, transfer=$transfer',
+        () {
+      final stored = transfer != null;
+      final picks = [
+        ...row(6, 180),
+        card(135, 315, 7),
+        card(255, 315, 8),
+      ];
+      final anchors = row(4, 450);
+      final rotating = card(675, 450, 12)..['marked'] = true;
+      final face = stored ? 4 : 2;
+      final x = stored ? 225 : 585;
+      final pair = [card(x, 765, face), card(810 - x, 945, face)];
+      final start = [...picks, ...anchors, rotating, ...pair];
+      final reveals = [card(x, 720, 10), card(x, 810, 11)];
+      engine.cloudMaps = {
+        'date': '2026-12-26',
+        'daily': {'layout': []},
+        'world': {
+          'mode': 'color',
+          'colors': [12, 17, 18],
+          'layout': [
+            ...layout(start),
+            for (final c in reveals)
+              [
+                x * 8 / 90,
+                c['y'] * 8 / 90,
+                false,
+                [13]
+              ],
+            for (int i = 8; i < 12; i++)
+              [
+                start[i]['x'] * 8 / 90,
+                40,
+                false,
+                [i]
+              ],
+          ]
+        }
+      };
+      final rowOut = [
+        if (stored)
+          for (int i = 0; i < 3; i++) reserve(i, i + 1)
+      ];
+      final count = transfer == 'revive'
+          ? 7
+          : stored
+              ? 8
+              : 5;
+      for (int n = 0; n <= count; n++) {
+        if (transfer == 'move_out' && n == 6) {
+          expect(
+              engine.evaluate(
+                  view(start.sublist(n), [1, 2, 3, 4, 5, 6]))['steps'],
+              n);
+        }
+        final moved = stored && n >= (transfer == 'revive' ? 7 : 6);
+        final frame = view([...start.skip(n), if (moved) ...rowOut],
+            [for (int f = moved ? 4 : 1; f <= n; f++) f]);
+        if (moved) frame['items'][transfer] = false;
+        if (moved && n == (transfer == 'revive' ? 7 : 6))
+          frame['spent'] = [transfer];
+        final r = engine.evaluate(frame);
+        expect(r['steps'], n);
+        expect(r['cloudMap']['kind'], 'world');
+      }
+      final tray = [
+        for (int f = stored ? 4 : 1; f <= count; f++)
+          if (f != face) f
+      ];
+      final next = [
+        ...anchors,
+        {...rotating, 'face': 9},
+        ...reveals,
+        ...picks.skip(count),
+        ...rowOut
+      ];
+      Json after(List<Json> cards, [List<int>? hand]) {
+        final input = view(cards, hand ?? tray);
+        if (stored) input['items'][transfer] = false;
+        if (transfer == 'revive') input['moveStillLit'] = true;
+        return input..['returned'] = stored;
+      }
+
+      final saved = engine.read('round-v1.json');
+      for (final bad in [
+        after(next, tray.reversed.toList()),
+        after(next, [face, ...tray.skip(1)]),
+        after([...next.take(5), ...next.skip(6)]),
+        after([
+          {...anchors.first, 'face': 9},
+          ...next.skip(1)
+        ]),
+        after([
+          ...anchors,
+          {...next[4], 'marked': false},
+          ...next.skip(5)
+        ]),
+        after([...next, pair.last]),
+        after(next)..['spent'] = ['shuffle'],
+        if (stored) after([...next.take(next.length - 1), reserve(2, 1)]),
+        if (stored) after([...next.take(next.length - 1), reserve(3, 3)]),
+      ]) {
+        expect(engine.evaluate(bad)['outOfSync'], true);
+        expect(engine.read('round-v1.json'), saved);
+      }
+      if (!stored) engine.close();
+      final finalFrame = after(next.reversed.toList());
+      final result = engine.evaluate(finalFrame);
+      if (!stored) expect(result['restoredItems'], isNotNull);
+      expect(result['recovered'], 2);
+      expect(result['steps'], count + 2);
+      expect(result['cleared'], 3);
+      expect(result['usedItem'], isNull);
+      expect(engine.evaluate(finalFrame)['recovered'], 0);
+      engine.close();
+      final restored = engine.evaluate(finalFrame);
+      expect(restored['restoredItems'], isNotNull);
+      expect(restored['steps'], count + 2);
+      expect(restored['restoredItems']['move_out'], transfer != 'move_out');
+      expect(restored['restoredItems']['revive'], transfer != 'revive');
+      final more =
+          after(next.where((c) => c != reveals.first).toList(), [...tray, 10]);
+      expect(engine.evaluate(more)['steps'], count + 3);
+    });
+  }
+
   test(
       'only a confirmed reserve clear can reveal a previously obscured color frame',
       () {

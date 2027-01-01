@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 import {prepareShape,ShapeMemory} from './gold_open_play.mjs';
 import {decide as finish} from './gold_policy.mjs';
 import {beamSearch,supplyOdds} from './supply_beam.mjs';
@@ -75,6 +76,7 @@ function scoreBeam(mem,v,paths,depth,opt,links,odds,values) {
 function choose(v,mem,opt,stock,reportScores) {
     const {cards,tray,items}=v, load=tray.length, room=7-load;
     const depth=mem.pressure(v);
+    const work=opt.liveWork && mem.liveWork ? mem.liveWork : mem.shape.work;
     const weights=opt.rebalance;
     const rebalance=weights && v.active<=weights.from && v.active>=weights.until &&
         mem.shape.span.some(n=>n>20 && n<=80);
@@ -98,7 +100,7 @@ function choose(v,mem,opt,stock,reportScores) {
     });
     cards.forEach((c,i)=>{
         if(c.ready) {ready.push(i); free[c.face]++;}
-        const size=c.reserve?0:(mem.shape.work[mem.slots.get(c.id)]??0);
+        const size=c.reserve?0:(work[mem.slots.get(c.id)]??0);
         if(!mem.scoredWork)depth[i]+= (opt.work??0)*Math.sqrt(size);
         if(size && blocked) {
             let peak=0,total=0;
@@ -194,7 +196,7 @@ function choose(v,mem,opt,stock,reportScores) {
         // Compare routes through one remaining transfer with routes that
         // save it. A virtual slot must never authorize a real seventh pick.
         const transfer=opt.transfer && v.active<=opt.transfer.at &&
-            (items.revive || items.move_out) && (!opt.clock || v.collected<8);
+            (items.revive || items.move_out) && (!opt.clock || boltsNeeded(v)>2);
         const beam=transfer ? {...opt,transferCost:opt.transfer.cost} : opt;
         // Only the ordinary mapped search can supply a live multi-pick hint.
         // Keep the prefix separate from the per-first-pick score ranking.

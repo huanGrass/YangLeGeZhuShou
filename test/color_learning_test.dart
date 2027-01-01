@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tile_snapshot/bindings.dart' show matchPatterns;
 import 'package:tile_snapshot/patterns.dart';
 import 'package:tile_snapshot/policy_runtime.dart';
 import 'package:tile_snapshot/round.dart';
@@ -25,7 +26,7 @@ Uint8List symbol(int radius, {int shift = 0, bool horizontal = false}) =>
     ]);
 
 Board scan(List<Uint8List> patterns,
-        {bool marked = true, List<int> centered = const []}) =>
+        {bool marked = true, List<int> centered = const [], int client = 0}) =>
     Board({
       'w': 900,
       'h': 1800,
@@ -54,7 +55,7 @@ Board scan(List<Uint8List> patterns,
             'reserve': false
           }
       ]
-    });
+    }, client: client);
 
 void main() {
   final full = symbol(6);
@@ -92,6 +93,27 @@ void main() {
   }
 
   final large = panel(7), inset = panel(6.58);
+  test('only a unique scale fit resolves one uncertain complete sample', () {
+    final ref = panel(4), sample = panel(3.72);
+    final play = Play(runtime())..bank = ref;
+    expect(matchPatterns(ref, sample), isNull);
+    expect(scaledPatternPair(ref, sample), isTrue);
+    final frame = scan([full, sample], marked: false)..hand.add(2);
+    final (ids, proposal) = play.mapFaces(frame);
+    expect(ids, [0, 2, 1]);
+    expect(proposal, orderedEquals([...ref, ...full]));
+
+    final occupied = scan([ref, sample], marked: false);
+    expect(() => play.mapFaces(occupied), throwsA('patterns'));
+    expect(occupied.patternConflict?.cause, 'collision');
+    final partial = scan([full, sample], marked: false);
+    partial.observed.last['parents'] = [0];
+    expect(() => play.mapFaces(partial), throwsA('patterns'));
+    play.bank = Uint8List.fromList([...ref, ...ref]);
+    expect(() => play.mapFaces(frame), throwsA('patterns'));
+    expect(frame.patternConflict?.cause, 'ambiguous');
+  }, skip: skip);
+
   test('a slightly smaller panel has a unique visual match in either direction',
       () {
     expect(scaledPatternPair(large, inset), isTrue);
@@ -180,6 +202,97 @@ void main() {
   final plain = Uint8List.fromList([
     for (int i = 0; i < patternSide * patternSide; i++) ...[250, 53, 32]
   ]);
+
+  group('panel residue at a verified tray insertion', () {
+    final dirty = panel(4.6), clean = panel(5);
+    for (var y = 1; y < 3; y++) {
+      for (var x = 1; x < 15; x++) {
+        dirty.setAll(3 * (16 * y + x), [221, 245, 255]);
+      }
+    }
+    final anchors = [
+      plain,
+      Uint8List.fromList(List.filled(patternBytes, 50)),
+      Uint8List.fromList(List.filled(patternBytes, 135)),
+    ];
+    Board board(Uint8List icon,
+        {bool taken = false, int shift = -45, int client = 0}) {
+      final b = scan([icon, ...anchors], marked: false, client: client)
+        ..hand.add(3);
+      if (taken) {
+        b.observed.first['face'] = 2;
+        b.observed.first['y'] += shift;
+        b.hand.add(1);
+      }
+      return b;
+    }
+
+    test('confirm one pick, keep the original gallery and count it once', () {
+      final bank =
+          Uint8List.fromList([...dirty, ...anchors.expand((p) => p), ...clean]);
+      final play = Play(runtime())..bank = bank;
+      final next = board(clean, taken: true);
+      expect(play.mapFaces(next).$1, [0, 5, 2, 3, 4]);
+      expect(play.analyze(board(dirty), {})['steps'], 0);
+      for (var i = 0; i < 2; i++) {
+        expect(play.analyze(next, {})['steps'], 1);
+        expect(play.previous!['tray'], [3, 1]);
+        expect(play.previous!['undoFace'], 1);
+        expect(play.bank, same(bank));
+      }
+      expect(play.mapFaces(next).$1, [0, 5, 2, 3, 4]);
+      play.analyze(board(clean, taken: true, client: 9), {});
+      expect(play.previous!['tray'], [3, 5]);
+      final another = board(clean, taken: true)
+        ..observed.removeAt(1)
+        ..hand.add(2);
+      expect(play.analyze(another, {})['steps'], 2);
+      expect(play.previous!['tray'], [3, 1, 2]);
+      play.reset();
+      play.analyze(next, {});
+      expect(play.previous!['tray'], [3, 5]);
+    }, skip: skip);
+
+    test('do not reorder existing tray tiles to make a panel fit', () {
+      final play = Play(runtime());
+      play.analyze(board(dirty)..hand.add(4), {});
+      final next = board(clean, taken: true)..hand.insert(0, 4);
+      expect(play.analyze(next, {})['outOfSync'], isTrue);
+      expect(play.previous!['tray'], [3, 4]);
+      expect(play.verifiedSteps, 0);
+    }, skip: skip);
+
+    test(
+        'leave mismatched artwork, ordinary sizes and unrelated reveals pending',
+        () {
+      for (final (source, target, shift) in [
+        (dirty, panel(5, tint: 60), -45),
+        (panel(4.6), clean, -45),
+        (dirty, clean, 180),
+      ]) {
+        final play = Play(runtime());
+        play.analyze(board(source), {});
+        final saved = play.bank;
+        final next = board(target, taken: true, shift: shift);
+        expect(play.analyze(next, {})['outOfSync'], isTrue);
+        expect(play.bank, same(saved));
+        expect(play.previous!['tray'], [3]);
+      }
+    }, skip: skip);
+
+    test('preserve enclosed pale blue ink and require empty margins', () {
+      final interior = Uint8List.fromList(dirty);
+      for (var i = 0; i < 12; i++) {
+        interior.setAll(3 * (16 * (6 + i ~/ 4) + 6 + i % 4), [221, 245, 255]);
+      }
+      final normalized = cleanPanelMargin(interior)!;
+      expect(normalized.sublist(6 * 16 * 3, 9 * 16 * 3),
+          interior.sublist(6 * 16 * 3, 9 * 16 * 3));
+      expect(cleanPanelMargin(normalized), isNull);
+      expect(panelCopy(dirty, cleanPanelMargin(dirty)!, dirty), isFalse);
+    });
+  });
+
   for (final shift in [-1, 1]) {
     test('correct a saved shift of $shift in place only after verification',
         () {

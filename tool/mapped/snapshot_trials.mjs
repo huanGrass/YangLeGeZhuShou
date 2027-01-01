@@ -26,12 +26,12 @@ function storage(modules,cloud,files){
 }
 
 export function snapshots(decide,sim,template,{kind,snapshot,measure,frames,previous,at,rules,colors=[],auto,
-                                               lightningAllowance,supply,reviewV1,discoveryOrder}){
+                                               lightningAllowance,lightningGoal,supply,reviewV1,discoveryOrder}){
     const matched=snapshot==='single'||snapshot==='multi',multiStep=snapshot==='multi';
     const layout=template.map(([x,y,blind,ps])=>[x/10,y/10,blind,ps]);
     const empty={mode:'ordinary',layout:[],colors:[]};
     const cloud=matched?{date:'2000-01-01',daily:empty,world:empty,
-        [kind]:{mode:rules,colors,layout,lightningAllowance,supply,reviewV1}}:null;
+        [kind]:{mode:rules,colors,layout,lightningAllowance,lightningGoal,supply,reviewV1}}:null;
     const seenFaces=new Set();
     // A recognizer assigns local numbers as it encounters symbols.
     // Relabel only the observation. The deal, its shuffle stream and
@@ -107,6 +107,7 @@ export function snapshots(decide,sim,template,{kind,snapshot,measure,frames,prev
                 assert.equal(hint.profile,'gold');
                 assert.equal(hint.paid,!!result.bonus);
                 assert.equal(hint.collected,sim.totalGold,'Incorrect lightning count');
+                if(lightningGoal!==10)assert.equal(hint.lightningGoal,lightningGoal);
                 if(initial)assert.equal(hint.cloudMap.lightningAllowance,lightningAllowance);
             }
             if(matched && rules==='color'){

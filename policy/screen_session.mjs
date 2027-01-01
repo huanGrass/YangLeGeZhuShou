@@ -1,3 +1,4 @@
+import {boltsNeeded} from './lightning.mjs';
 // Same player for live frames and offline replays. Only visible cards, the tray
 // and explicitly confirmed actions enter the session. No simulator imports.
 import {initialShape} from './screen_structure.mjs';
@@ -186,7 +187,7 @@ export class ScreenSession {
         // forecast or a remembered face, before offering the last slot.
         const safeSlot=c=>{
             if (v.tray.length!==6 || this.items.revive) return true;
-            const payout=v.collected===9 && c.face===17 && !c.reserve &&
+            const payout=boltsNeeded(v)===1 && c.face===17 && !c.reserve &&
                 Number.isInteger(c.gold) && c.gold>=1 && c.gold<=4;
             return payout || v.tray.filter(f=>f===c.face).length===2;
         };

@@ -2237,22 +2237,28 @@ globalThis.advise=message=>{
     expect(runtime.evaluate({'revive': true})['route'], 1);
   }, skip: skip);
 
-  test('slot seven requires a live observed timer or a natural match', () {
+  test('the last live bolt survives both tray review and slot seven', () {
     final runtime = PolicyRuntime({
       ...sources,
       'entry.mjs': '''
 import {PlayHint} from './screen_strategy.mjs';
 globalThis.advise=message=>{
-    const {old,collected}=JSON.parse(message);
+    const {old,collected,goal}=JSON.parse(message);
     const game=new PlayHint(old);
     game.session.collected=collected;
+    game.session.lightningGoal=goal;
     const result=game.advise(old);
     return JSON.stringify({index:result.index,item:result.item,steps:result.steps});
 };
 '''
     }, null);
     addTearDown(runtime.close);
-    Json check({int ticks = 1, int collected = 9, bool hidden = false}) {
+    Json check(
+        {int ticks = 1,
+        int collected = 9,
+        int goal = 10,
+        int load = 6,
+        bool hidden = false}) {
       final old = view([
         if (hidden)
           {
@@ -2277,15 +2283,27 @@ globalThis.advise=message=>{
         3,
         4,
         5,
-        6
+        if (load == 6) 6
       ], available: {});
-      return runtime.evaluate({'old': old, 'collected': collected});
+      return runtime
+          .evaluate({'old': old, 'collected': collected, 'goal': goal});
     }
 
     expect(check(), {'index': 0, 'item': null, 'steps': 0});
     expect(check(ticks: 0)['index'], isNull);
     expect(check(collected: 8)['index'], isNull);
+    expect(check(goal: 12)['index'], isNull);
+    expect(check(goal: 12, collected: 10)['index'], isNull);
+    expect(check(goal: 12, collected: 11)['index'], 0);
+    expect(check(goal: 12, collected: 11, ticks: 0)['index'], isNull);
     expect(check(hidden: true)['index'], isNull);
+    // Five different faces, no items, and a rejected setup pick used to
+    // leave no hint even though the timed pick pays out immediately.
+    for (final ticks in [2, 4]) {
+      expect(check(goal: 12, collected: 11, load: 5, ticks: ticks),
+          {'index': 0, 'item': null, 'steps': 0});
+    }
+    expect(check(goal: 12, collected: 11, load: 5, ticks: 0)['index'], isNull);
   }, skip: skip);
 
   test('reward estimates use remaining matches and ignore the selected copy',
@@ -2423,9 +2441,10 @@ globalThis.advise=message=>{
       'entry.mjs': '''
 import {PlayHint} from './screen_strategy.mjs';
 globalThis.advise=message=>{
-    const {old,mid,next,bad,spent}=JSON.parse(message);
+    const {old,mid,next,bad,spent,goal=10}=JSON.parse(message);
     const game=new PlayHint(old);
-    game.session.collected=9;
+    game.session.lightningGoal=goal;
+    game.session.collected=goal-1;
     game.advise(old);
     const pending=game.advise(mid);
     const invalid=game.bonusEvidence(bad);
@@ -2457,6 +2476,38 @@ globalThis.advise=message=>{
     };
     final r = runtime.evaluate(
         {'old': old, 'mid': mid, 'next': next, 'bad': bad, 'spent': spent});
+    final twelve = runtime.evaluate({
+      'old': old,
+      'mid': mid,
+      'next': next,
+      'bad': bad,
+      'spent': spent,
+      'goal': 12
+    });
+    expect(twelve['pending']['awaitingMove'], true);
+    expect(twelve['pending']['collected'], 12);
+    expect(twelve['paid']['paid'], true);
+    expect(twelve['paid']['collected'], 12);
+    expect(twelve['repeated']['lightningGoal'], 12);
+    expect(twelve['paid']['steps'], twelve['before']);
+    // The twelfth pick can clear a triple before a separate reward frame.
+    final ticking = [
+      {...remaining.first, 'gold': 2, 'face': 17},
+      ...remaining.skip(1),
+    ];
+    final empty = runtime.evaluate({
+      'old': view([bolt, ...ticking], [17, 17]),
+      'mid': view(ticking, []),
+      'next': view(remaining.skip(1).toList(), []),
+      'bad': bad,
+      'spent': spent,
+      'goal': 12,
+    });
+    expect(empty['pending']['awaitingMove'], true);
+    expect(empty['pending']['collected'], 12);
+    expect(empty['paid']['paid'], true);
+    expect(empty['paid']['cleared'], 6);
+    expect(empty['repeated']['cleared'], 6);
     final pending = r['pending'] as Map;
     expect(pending['awaitingMove'], isTrue);
     expect(pending['collected'], 10);
