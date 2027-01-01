@@ -140,7 +140,9 @@ extension ColorLearning on Board {
 // Estimate the artwork's centre and area from contrast against it.
 const _cream = [245, 255, 205];
 
-({int mass, double x, double y}) _ink(Uint8List pixels) {
+typedef _Ink = ({int mass, double x, double y});
+
+_Ink _ink(Uint8List pixels) {
   var mass = 0, x = 0, y = 0;
   for (var i = 0; i < patternSide * patternSide; i++) {
     var weight = 0;
@@ -169,35 +171,68 @@ bool shrinkingCopy(Uint8List icon, Uint8List bank, Uint8List current) {
       final scale = math.sqrt(small.mass / full.mass);
       if (scale < .4 || scale > .82) continue;
 
-      int channel(int x, int y, int k) =>
-          x < 0 || x >= patternSide || y < 0 || y >= patternSide
-              ? _cream[k]
-              : ref[3 * (y * patternSide + x) + k];
-
-      var error = 0.0, contrast = 0;
-      // The recognizer forces the outer ring to cream on marked samples.
-      for (var y = 1; y < patternSide - 1; y++) {
-        final v = full.y + (y - small.y) / scale;
-        final top = v.floor(), dy = v - top;
-        for (var x = 1; x < patternSide - 1; x++) {
-          final u = full.x + (x - small.x) / scale;
-          final left = u.floor(), dx = u - left;
-          for (var k = 0; k < 3; k++) {
-            double row(int j) =>
-                channel(left, j, k) * (1 - dx) + channel(left + 1, j, k) * dx;
-            final actual = icon[3 * (y * patternSide + x) + k];
-            final delta = row(top) * (1 - dy) + row(top + 1) * dy - actual;
-            error += delta * delta;
-            final ink = actual - _cream[k];
-            contrast += ink * ink;
-          }
-        }
-      }
-      // Require both low absolute error and a close fit relative to the
-      // icon's own contrast, especially for pale or sparse custom artwork.
-      const channels = (patternSide - 2) * (patternSide - 2) * 3;
-      if (error < 16 * 16 * channels && error * 5 < contrast) return true;
+      if (_fitsScale(icon, ref, small, full, scale, animation: true))
+        return true;
     }
   }
   return false;
+}
+
+// Full tiles and coloured panels can use slightly different artwork sizes.
+// Estimate scale from the foreground, then check the actual RGB pixels.
+// This is deliberately separate from the much looser animation veto.
+bool scaledPatternPair(Uint8List a, Uint8List b) {
+  final first = _ink(a), second = _ink(b);
+  if (first.mass == 0 || second.mass == 0) return false;
+  final swap = first.mass > second.mass;
+  final small = swap ? second : first, full = swap ? first : second;
+  final scale = math.sqrt(small.mass / full.mass);
+  if (scale < .89 ||
+      scale > .97 ||
+      (small.x - full.x).abs() > .75 ||
+      (small.y - full.y).abs() > .75) return false;
+  return _fitsScale(swap ? b : a, swap ? a : b, small, full, scale);
+}
+
+bool _fitsScale(
+    Uint8List icon, Uint8List ref, _Ink small, _Ink full, double scale,
+    {bool animation = false}) {
+  int channel(int x, int y, int k) =>
+      x < 0 || x >= patternSide || y < 0 || y >= patternSide
+          ? _cream[k]
+          : ref[3 * (y * patternSide + x) + k];
+
+  var error = 0.0, contrast = 0, original = 0;
+  final bias = [0.0, 0.0, 0.0];
+  // The recognizer forces the outer ring to cream on marked samples.
+  for (var y = 1; y < patternSide - 1; y++) {
+    final v = full.y + (y - small.y) / scale;
+    final top = v.floor(), dy = v - top;
+    for (var x = 1; x < patternSide - 1; x++) {
+      final u = full.x + (x - small.x) / scale;
+      final left = u.floor(), dx = u - left;
+      for (var k = 0; k < 3; k++) {
+        double row(int j) =>
+            channel(left, j, k) * (1 - dx) + channel(left + 1, j, k) * dx;
+        final actual = icon[3 * (y * patternSide + x) + k];
+        final delta = row(top) * (1 - dy) + row(top + 1) * dy - actual;
+        error += delta * delta;
+        if (!animation) {
+          final difference = channel(x, y, k) - actual;
+          original += difference * difference;
+          bias[k] += delta;
+        }
+        final ink = actual - _cream[k];
+        contrast += ink * ink;
+      }
+    }
+  }
+  // Require both low absolute error and a close fit relative to the
+  // icon's own contrast, especially for pale or sparse custom artwork.
+  const channels = (patternSide - 2) * (patternSide - 2) * 3;
+  if (animation) return error < 16 * 16 * channels && error * 5 < contrast;
+  return error < 18 * 18 * channels &&
+      error * 30 < contrast &&
+      error * 2 < original &&
+      bias.every((n) => n.abs() < 4 * channels / 3);
 }

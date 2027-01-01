@@ -8,7 +8,9 @@ const same = (a,b) => a.length===b.length && a.every((f,i)=>f===b[i]);
 const tops = view => view.cards.filter(c=>!c.parents.length);
 const reserve = view => view.cards.filter(c=>c.reserve).map(c=>c.face).sort();
 const depthOf = c => c.stack?.remaining ?? c.rim?.count;
-const directionOf = c => c.stack?.path?.[1] ?? (c.rim?.dx ? [c.rim.dx,0] : null);
+// A projection can disambiguate the axis, never the movement itself.
+// oneStep still checks both the raw and camera-relative displacement.
+const directionOf = c => c.mappedStep ?? c.stack?.path?.[1] ?? (c.rim?.dx ? [c.rim.dx,0] : null);
 const observationKey = input => JSON.stringify([input.cards,input.tray,input.items,
     input.undoFace,input.pendingShuffle,input.rules,input.colorFaces,input.reviveUncertain,
     input.reviveUncertain && input.dimmedItems]);
@@ -223,6 +225,26 @@ export class HintSession {
                 Math.max(Math.abs(c.x-top.x),Math.abs(c.y-top.y))<.85*pitch));
     }
 
+    // Two transfers can cover an entire reserve row. Some captures show
+    // empty columns until the last top is removed. A newly visible column
+    // must be part of the exact row recorded before the second transfer.
+    revealsReserve(old,now,pick,input) {
+        const row=this.buriedRow, pitch=this.session.pitch;
+        if(!pick?.reserve || !row?.length || input.spent?.length || input.pendingShuffle ||
+           old.filter(c=>c.reserve).length!==1 || input.items.move_out || input.items.revive ||
+           Math.abs(input.pitch-pitch)>4)return false;
+        const seen=now.filter(c=>c.reserve);
+        if(row.length!==seen.length || now.length-seen.length!==old.length-1)return false;
+        const rest=new Set(seen);
+        for(const c of row){
+            const peers=[...rest].filter(t=>t.face===c.face &&
+                Math.abs(t.x-c.x)<.08*pitch && Math.abs(t.y-c.y)<.25*pitch);
+            if(peers.length!==1)return false;
+            rest.delete(peers[0]);
+        }
+        return true;
+    }
+
     project(input,pick=null,item=null,surface=null) {
         const {round,session}=this;
         const pitch=session.pitch;
@@ -259,7 +281,9 @@ export class HintSession {
         }
         if (restored && !now.some(c=>at(c,restored) && c.face===restored.face)) return null;
         if (!moved && now.some(c=>c.reserve && !old.some(p=>at(p,c)) &&
-            !(restored?.reserve && at(restored,c)))) return null;
+            !(restored?.reserve && at(restored,c))) && !this.revealsReserve(old,now,pick,input)) return null;
+        if(pick?.reserve && !moved &&
+           old.filter(c=>!c.reserve).length!==now.filter(c=>!c.reserve).length)return null;
         if (!this.matched && pick && !pick.reserve) {
             // With no depth map we need visible evidence of removal. New
             // board tops can only be exposed within the picked tile's span.
@@ -578,6 +602,21 @@ export class HintSession {
         this.possibleMoveOut=!!change.possibleMoveOut ||
             !!(sameTransfer && !card && !input.spent?.length && input.items.move_out && !input.items.revive);
         const undo=item==='undo' ? s.lastPick.card : null;
+        if(item==='move_out' || item==='revive'){
+            this.buriedRow=tops(previous).filter(c=>c.reserve);
+        }else if(item==='undo' && undo?.reserve){
+            this.buriedRow=this.beforeReserve;
+        }else if(card?.value.reserve){
+            this.beforeReserve=this.buriedRow;
+            if(this.buriedRow?.length){
+                const seen=tops(frame.view).filter(c=>c.reserve);
+                // Keep only the still-covered row. Appearing lower cards
+                // cannot authorize a second reappearance later.
+                if(seen.some(c=>Math.abs(c.x-card.value.x)<.08*s.pitch))
+                    this.buriedRow=this.buriedRow.filter(c=>Math.abs(c.x-card.value.x)>=.08*s.pitch);
+                if(tops(previous).filter(c=>c.reserve).length===1)this.buriedRow=null;
+            }
+        }
         if (!this.matched && !this.steps && !card && !item && (input.undoFace || input.pendingShuffle)) {
             // A segment may start just after a missed action. Zero cannot be
             // the ID of an observed board tile or a reserve column.

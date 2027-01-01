@@ -325,6 +325,13 @@ function transferPath(from,to,removed,reserve,item){
 
 export function checkGap(game,input,extended=false,problem=null,expected=null) {
     const old=game.frame?.view, s=game.session, h=game.history;
+    // On a rotating layout allow only two ordinary copies that finish
+    // one triple, with one independently measured, mapped stack slide.
+    // No redraw or intermediate choice of a rotating face is inferred.
+    const paired=extended && game.matched && s.mappedColor && old &&
+        old.tray.length<=5 && old.tray.length===input.tray.length+1 &&
+        !input.spent?.length && !input.reviveUncertain && !input.inferredRevival &&
+        !old.cards.some(c=>c.reserve) && !input.cards.some(c=>c.reserve);
     // A failed probe must never modify the input (it may be checkpointed).
     // Report only the rejected rule and normalized tile position.
     const reject=(check,c)=>{
@@ -333,7 +340,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
     };
     if(!old || game.simulating || input.confirmPick!=null || input.pendingShuffle ||
        input.victory || game.paid || h?.pendingReveal!=null ||
-       s.mode!=='ordinary' || s.activeGold || s.world?.colors.known.size)return null;
+       s.activeGold || (!paired && (s.mode!=='ordinary' || s.world?.colors.known.size)))return null;
     if(Math.abs(s.pitch-input.pitch)>4)return reject('scale');
     const emptyReserve=extended && !input.reviveUncertain && !input.reviveOverride &&
         !old.cards.some(c=>c.reserve);
@@ -345,7 +352,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
     const transfer=afterRevive ? 'revive' : afterMove ? 'move_out' : null;
     if(input.spent?.length && (input.spent.length!==1 ||
        input.spent[0]!== (revive ? 'revive' : transfer)))return reject('tool');
-    if(extended && (input.colorFaces?.length || s.detected || input.returned && !input.tray.length))return null;
+    if(extended && !paired && (input.colorFaces?.length || s.detected || input.returned && !input.tray.length))return null;
     const special=c=>c.marked || c.gold!=null || c.face<1 || c.face>16 || c.stack?.bolts?.length;
     if(old.cards.some(special)||input.cards.some(special)||
        old.tray.includes(17)||input.tray.includes(17))return null;
@@ -363,7 +370,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         reserve=row.map(c=>c.face).sort();
         for(const c of row)remaining.delete(c);
     }
-    const mapped=game.matched && s.mappedOrdinary;
+    const mapped=game.matched && (s.mappedOrdinary || paired);
     const removed=[], recheck=new Map(), slides=new Map();
     const {v,index}=s.observation;
     let anchors=0, extraProof=!!reserve;
@@ -397,9 +404,24 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
     }
     if(anchors<3)return reject('anchors');
     if(removed.length<(transfer ? 1 : 2) || removed.length>15)return reject('count');
+    if(paired && (removed.length!==2 || removed[0].card.face!==removed[1].card.face ||
+       removed.filter(r=>r.card.blind).length!==1 ||
+       removed.some(r=>s.world.colors.known.has(r.card.slot))))return null;
     for(const {card:c} of removed){
         if(removed.some(t=>t.card!==c && dist(c,t.card)<.85))return reject('overlap',c);
         if(!c.blind)continue;
+        if(extended && mapped && c.mappedStep){
+            const [dx,dy]=c.mappedStep;
+            const next=[...remaining].filter(t=>t.blind && !t.reserve &&
+                Math.abs((t.x-c.x)/s.pitch-dx/8)<.035 &&
+                Math.abs((t.y-c.y)/s.pitch-dy/8)<.035);
+            if(next.length!==1)return reject('slide',c);
+            slides.set(next[0],c.slot);
+            remaining.delete(next[0]);
+            extraProof=true;
+            continue;
+        }
+        if(paired)return null;
         if(extended && c.stack){
             const next=[...remaining].filter(t=>measuredStep(c,t,s.pitch));
             if(next.length!==1)return reject('slide',c);
@@ -418,6 +440,7 @@ export function checkGap(game,input,extended=false,problem=null,expected=null) {
         slides.set(shifted[0],c.slot);
         remaining.delete(shifted[0]);
     }
+    if(paired && remaining.size)return null;
     for(const t of remaining){
         if(t.blind && !mapped)return reject('stackNew',t);
         if(t.reserve || !removed.some(({card:c})=>{

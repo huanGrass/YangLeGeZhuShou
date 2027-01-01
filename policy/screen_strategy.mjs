@@ -291,9 +291,18 @@ export class PlayHint extends HintSession {
         if(!pick || item || old.reserve || now.reserve || !s.mayChangeColor ||
             input.tray.length!==hand.length-2 ||
             hand.filter(f=>f===pick.face).length!==2)return false;
-        return ((old.marked && now.marked && old.face<=16 && now.face<=16) ||
-            s.world.colors.canChange(old.face,now.face)) &&
-            !s.world.colors.fixed.has(s.token(old)-1);
+        const colors=s.world.colors, key=s.token(old)-1;
+        if(colors.fixed.has(key))return false;
+        if((old.marked && now.marked && old.face<=16 && now.face<=16) ||
+            colors.canChange(old.face,now.face))return true;
+        // A reserve pick exposes no board tile. A newly readable rotating
+        // frame at the same centre can therefore establish the redraw even
+        // if the old frame was obscured or its face was not yet catalogued.
+        return !!pick.reserve && !input.spent?.length && !input.pendingShuffle &&
+            !old.blind && !now.blind && now.marked && old.face<=16 && now.face<=16 &&
+            (!this.matched || colors.known.has(key)) &&
+            Math.max(Math.abs(old.x-now.x),Math.abs(old.y-now.y))<.04*s.pitch &&
+            !input.cards.some(c=>c.reserve && Math.abs(c.x-pick.x)<.35*s.pitch);
     }
     pendingBonus() {
         // The tenth timed card can reach the tray one capture before the

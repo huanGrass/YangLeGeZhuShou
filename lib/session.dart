@@ -113,6 +113,29 @@ class Play {
         }));
   }
 
+  // Retire only one member of a proven pair. Keep the reference selected
+  // by this frame, and never recycle an ID while a round can still use it.
+  Iterable<int> _duplicateSlots(int count, List<int> match) sync* {
+    if (_games.values.any((game) => game.previous != null) ||
+        engine.hasSavedRounds) return;
+    Uint8List sample(int id) =>
+        Uint8List.sublistView(bank, (id - 1) * _bytes, id * _bytes);
+    final protected = {..._centered, ...match};
+    final paired = <int>{};
+    for (int i = 1; i <= count; i++) {
+      if (paired.contains(i) || _legacyBolts.contains(i)) continue;
+      for (int j = i + 1; j <= count; j++) {
+        if (paired.contains(j) ||
+            _legacyBolts.contains(j) ||
+            protected.contains(i) && protected.contains(j) ||
+            !scaledPatternPair(sample(i), sample(j))) continue;
+        paired.add(j);
+        yield protected.contains(j) ? i : j;
+        break;
+      }
+    }
+  }
+
   // An old, vertically displaced crop could be appended as a new face and
   // then match the original in the opposite direction, blocking every scan.
   // Only skip a trailing duplicate. Never renumber earlier IDs or write on load.
@@ -294,19 +317,81 @@ class Play {
       if (collisions.isNotEmpty) reject('collision', collisions);
       reject('ambiguous', uncertain);
     }
+    // A full tile and its rotating panel may both be new in one frame.
+    // Prefer the ordinary sample on first sight. Never join two existing
+    // IDs, two ordinary faces, or a panel with more than one possible peer.
+    final markedOnly = b.markedOnly;
+    final aliases = <int, int>{};
+    Uint8List patch(int i) =>
+        Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes);
+    for (final (i, face) in ordinary.indexed) {
+      if (!markedOnly.contains(face) || !complete.contains(face)) continue;
+      final peers = [
+        for (final (j, other) in ordinary.indexed)
+          if (!markedOnly.contains(other) &&
+              complete.contains(other) &&
+              (match[i + 1] > old || match[j + 1] > old) &&
+              scaledPatternPair(patch(i), patch(j)))
+            j
+      ];
+      if (peers.isEmpty) continue;
+      if (peers.length > 1 ||
+          aliases.containsKey(peers.first) ||
+          aliases.containsValue(peers.first)) reject('ambiguous', [face]);
+      final j = peers.single;
+      if (match[i + 1] <= old) {
+        aliases[j] = i;
+      } else {
+        aliases[i] = j;
+      }
+    }
+    // Keep the native IDs for ordinary faces, including tray samples.
+    // Similar artwork alone is not evidence that two sizes are one face.
+    // Only a rotating panel or an otherwise unavoidable capacity failure
+    // justifies looking for a scaled copy in the gallery.
+    final free = _legacyBolts.where((id) => !match.contains(id)).toList();
+    bool overCapacity() =>
+        old + match.where((id) => id > old).length - aliases.length >
+        patternCapacity + free.length;
+    final overflow = overCapacity();
+    for (final (i, face) in ordinary.indexed) {
+      if (aliases.containsKey(i) ||
+          match[i + 1] <= old ||
+          (!overflow && !markedOnly.contains(face)) ||
+          !complete.contains(face)) continue;
+      final sample = patch(i);
+      final candidates = [
+        for (int id = 1; id <= old; id++)
+          if (!_legacyBolts.contains(id) &&
+              scaledPatternPair(sample,
+                  Uint8List.sublistView(bank, (id - 1) * _bytes, id * _bytes)))
+            id
+      ];
+      if (candidates.length > 1) reject('ambiguous', [face]);
+      if (candidates.isEmpty) continue;
+      final id = candidates.single;
+      final used = match.indexOf(id);
+      if (used > 0) reject('collision', [ordinary[used - 1], face]);
+      match[i + 1] = id;
+    }
     final added = BytesBuilder();
     Uint8List? repaired;
-    // A complete ordinary tile has stronger evidence than a cached silhouette.
-    final free = _legacyBolts.where((id) => !match.contains(id)).toList();
-    final markedOnly = b.markedOnly;
+    if (overflow &&
+        b.valid &&
+        !b.offBoard &&
+        b.hand.isEmpty &&
+        !b.observed.any((c) => c['reserve'] == true) &&
+        overCapacity()) {
+      free.addAll(_duplicateSlots(old, match));
+    }
     var count = old;
     for (int i = 0; i < ordinary.length; i++) {
+      if (aliases.containsKey(i)) continue;
       final next = match[i + 1];
       if (next <= old) {
         ids[ordinary[i]] = next;
       } else {
-        final sample =
-            Uint8List.sublistView(data, i * _bytes, (i + 1) * _bytes);
+        final sample = patch(i);
         if (markedOnly.contains(ordinary[i]) &&
             shrinkingCopy(sample, bank, data)) {
           throw 'motion';
@@ -321,12 +406,15 @@ class Play {
         if (++count > patternCapacity) {
           reject('capacity', [
             for (int j = 0; j < ordinary.length; j++)
-              if (match[j + 1] > old) ordinary[j]
+              if (match[j + 1] > old && !aliases.containsKey(j)) ordinary[j]
           ]);
         }
         ids[ordinary[i]] = count;
         added.add(sample);
       }
+    }
+    for (final alias in aliases.entries) {
+      ids[ordinary[alias.key]] = ids[ordinary[alias.value]];
     }
     for (final i in special) {
       if (i >= 0 && i < ids.length) ids[i] = 17;

@@ -90,6 +90,24 @@ class PolicyRuntime {
         (dir != null && !_removed.contains(path) && _file(path).existsSync());
   }
 
+  // Pattern IDs are shared by all windows, including closed contexts
+  // which have not replayed their saved observations yet.
+  bool get hasSavedRounds {
+    bool checkpoint(String name) =>
+        !_removed.contains(name) &&
+        (name == 'round-v1.json' || _windowFile.hasMatch(name));
+    if (_volatile.keys.any(checkpoint)) return true;
+    try {
+      return dir != null &&
+          dir!.existsSync() &&
+          dir!
+              .listSync(followLinks: false)
+              .any((f) => checkpoint(f.uri.pathSegments.last));
+    } on FileSystemException {
+      return true;
+    }
+  }
+
   String read(String name) {
     name = _physical(name);
     if (_volatile.containsKey(name)) return _volatile[name]!;

@@ -74,6 +74,109 @@ void main() {
   }
 
   const file = 'patterns-v1.json';
+  // A large solid icon and the same art on a panel with wider margins.
+  // The fractional edge cells model the 16x16 area samples.
+  Uint8List panel(double radius, {int tint = 0}) {
+    final bytes = BytesBuilder();
+    for (int y = -8; y < 8; y++) {
+      for (int x = -8; x < 8; x++) {
+        double coverage(int i) =>
+            (radius + .5 - (i + .5).abs()).clamp(0.0, 1.0);
+        final weight = coverage(x) * coverage(y);
+        for (final (paper, ink) in [(245, 8), (255, 20 + tint), (205, 212)]) {
+          bytes.addByte((paper + weight * (ink - paper)).round());
+        }
+      }
+    }
+    return bytes.takeBytes();
+  }
+
+  final large = panel(7), inset = panel(6.58);
+  test('a slightly smaller panel has a unique visual match in either direction',
+      () {
+    expect(scaledPatternPair(large, inset), isTrue);
+    expect(scaledPatternPair(inset, large), isTrue);
+    expect(scaledPatternPair(large, panel(6.58, tint: 16)), isFalse);
+    for (final pair in [(large, inset), (inset, large)]) {
+      final play = Play(runtime())..bank = pair.$1;
+      final (ids, proposed) = play.mapFaces(scan([pair.$2]));
+      expect(ids, [0, 1]);
+      expect(proposed, same(play.bank));
+    }
+  }, skip: skip);
+
+  test('a rotating panel and its normal copy learn one full-size sample', () {
+    final play = Play(runtime());
+    final frame = scan([inset, large]);
+    final (ids, proposal) = play.mapFaces(frame);
+    expect(ids, [0, 1, 1]);
+    expect(proposal, orderedEquals(large));
+    play.bank = proposal;
+    expect(play.mapFaces(frame).$1, ids);
+    expect(() => Play(runtime()).mapFaces(scan([inset, large, large])),
+        throwsA('patterns'));
+  }, skip: skip);
+
+  test('ordinary sizes keep distinct IDs in the tray and on the board', () {
+    final play = Play(runtime())..bank = large;
+    for (final (frame, expected) in [
+      (scan([inset], marked: false)..hand.add(1), [0, 2]),
+      (scan([inset, large], marked: false), [0, 2, 1]),
+      (scan([large, inset], marked: false), [0, 1, 2]),
+    ]) {
+      final (ids, proposed) = play.mapFaces(frame);
+      expect(ids, expected);
+      expect(proposed, orderedEquals([...large, ...inset]));
+    }
+  }, skip: skip);
+
+  test('ordinary scale recovery only runs when the gallery would overflow', () {
+    final play = Play(runtime());
+    final bank = Uint8List.fromList([
+      ...large,
+      for (int i = 0; i < 15; i++) ...List.filled(patternBytes, 10 + 6 * i)
+    ]);
+    play.bank = bank;
+    final (ids, proposed) = play.mapFaces(scan([inset], marked: false));
+    expect(ids, [0, 1]);
+    expect(proposed, same(bank));
+    expect(() => play.mapFaces(scan([inset, large], marked: false)),
+        throwsA('patterns'));
+    expect(play.bank, same(bank));
+  }, skip: skip);
+
+  test('reclaim a non-tail scale duplicate only on a fresh deal without saves',
+      () {
+    final engine = runtime();
+    final bank = Uint8List.fromList([
+      ...large,
+      ...inset,
+      for (int i = 0; i < 14; i++) ...List.filled(patternBytes, 10 + 6 * i)
+    ]);
+    final play = Play(engine)..bank = bank;
+    final replacement = Uint8List.fromList(List.filled(patternBytes, 199));
+    final b = scan([large, replacement], marked: false);
+    engine.save('round-v1.json', '{}');
+    expect(() => play.mapFaces(b), throwsA('patterns'));
+    engine.forget('round-v1.json');
+    final (ids, proposal) = play.mapFaces(b);
+    expect(ids, [0, 1, 2]);
+    expect(
+        proposal,
+        orderedEquals(
+            [...large, ...replacement, ...bank.skip(2 * patternBytes)]));
+    expect(play.bank, same(bank));
+    // Do not evict either size after both were verified on ordinary tiles.
+    engine.save(
+        file,
+        jsonEncode({
+          'version': 1,
+          'pixels': base64Encode(bank),
+          'centered': [1, 2]
+        }));
+    expect(() => Play(engine).mapFaces(b), throwsA('patterns'));
+  }, skip: skip);
+
   final plain = Uint8List.fromList([
     for (int i = 0; i < patternSide * patternSide; i++) ...[250, 53, 32]
   ]);

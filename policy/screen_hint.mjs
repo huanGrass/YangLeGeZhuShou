@@ -57,6 +57,29 @@ function restartedAfterExit(last,input) {
     return overlap.length*4<Math.min(before.length,after.length);
 }
 
+// A capture may jump directly between two deals, even from a larger
+// mid-game board. Only consider this *after* trying the legal continuation.
+// The entire new surface must fit one published layout. A shuffle, an
+// ordinary clear or a few reclassified stripes cannot establish a restart.
+function freshLayout(last,input) {
+    const prev=last?.frame?.view;
+    if(!prev || !isOpening(input) || input.spent?.length || input.pendingShuffle ||
+       input.confirmPick!=null || input.victory)return false;
+    const before=prev.cards.filter(c=>!c.parents.length && !c.reserve);
+    const after=input.cards.filter(c=>!c.parents.length);
+    if(after.length<12 || new Set(after.map(c=>c.face)).size<4)return false;
+    const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<.18*input.pitch;
+    const shared=after.filter(c=>before.some(b=>b.face===c.face && near(b,c))).length;
+    if(shared*4>=after.length)return false;
+    const overlap=after.filter(c=>before.some(b=>near(b,c))).length;
+    if(overlap*4>=after.length*3)return false;
+    if(attachCloud({},input))return true;
+    // Without a map require a real scene boundary and an occupied old
+    // tray, plus a near-total replacement of a substantial board.
+    return !!input.returned && prev.tray.length>=3 && before.length>=12 &&
+        after.length*4>=before.length*3 && overlap*3<after.length;
+}
+
 // A menu may cover a whole row during the initial deal. Only complete an
 // untouched, empty opening when every old playable face is still in place.
 // This is a better observation of step zero, not a restart or a move.
@@ -107,7 +130,7 @@ function recommend(input,Session) {
     // An unchanged empty tray alone cannot distinguish a late animation
     // from a replay. Keep the last verified still until a confirmed opening.
     const completed=completesOpening(last,input);
-    if (completed || restartedAfterExit(last,input) ||
+    if (completed || restartedAfterExit(last,input) || freshLayout(last,input) ||
         (newOpening(input) && (!last?.retry || last.frame?.view.tray.length ||
                               replacedOpening(last,input)))) {
         if(last && !completed){

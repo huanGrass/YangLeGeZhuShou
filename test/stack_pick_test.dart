@@ -834,6 +834,101 @@ void main() {
       accepted(next);
     });
 
+    for (final (dx, dy) in [(0, -1), (0, 1), (1, 0), (-1, 0)]) {
+      test('a projected bend needs a real slide ($dx, $dy), even on replay',
+          () {
+        final opening = mappedShot(0, []);
+        final top = opening['cards'][3] as Json;
+        // Both visible edges suggest the wrong first segment.
+        top['stack'] = {
+          'remaining': 4,
+          'bolts': [],
+          'path': [
+            [0, 0],
+            [dy, dx],
+            [2 * dy, 2 * dx],
+            [2 * dy + dx, 2 * dx + dy]
+          ]
+        };
+        if (dy != 0) top['rim'] = {'count': 3, 'dx': dy, 'confidence': .9};
+        mappedStart(dx, gapY: dy, opening: opening);
+        Json slide(int x, int y) {
+          final next = mappedShot(x, [1]);
+          next['cards'][3]['y'] += y;
+          return next;
+        }
+
+        final saved = engine.read('round-v1.json');
+        waiting(slide(0, 0));
+        waiting(slide(10 * dy, 10 * dx));
+        waiting(slide(-10 * dx, -10 * dy));
+        waiting(slide(10, 10));
+        expect(engine.read('round-v1.json'), saved);
+        final next = slide(10 * dx, 10 * dy);
+        accepted(next);
+        engine.close();
+        expect(engine.evaluate(next)['restoredItems'], isNotNull);
+      });
+    }
+
+    test('the projected direction follows successive bends through a clear',
+        () {
+      const path = [(0, 0), (0, -1), (-1, -1), (-1, -2)];
+      final anchors = [tile(120, 120, 3), tile(280, 120, 4), tile(440, 120, 5)];
+      Json frame(int stage) {
+        final (x, y) = path[stage];
+        return {
+          ...shot([], List.filled(stage % 3, 1)),
+          'pitch': 80,
+          'cards': [
+            ...anchors,
+            stack(x * 10, dy: y * 10, x: 440, y: 520, depth: 5 - stage),
+          ]
+        };
+      }
+
+      engine.cloudMaps = {
+        'date': '2026-12-25',
+        'daily': {'layout': []},
+        'world': {
+          'mode': 'ordinary',
+          'colors': [],
+          'layout': [
+            for (final c in anchors) [c['x'] / 10, c['y'] / 10, false, []],
+            for (final (i, (x, y)) in path.indexed)
+              [
+                44 + x,
+                52 + y,
+                true,
+                [for (int j = 0; j < i; j++) 3 + j]
+              ],
+            [
+              12,
+              12,
+              false,
+              [0]
+            ],
+            [
+              28,
+              12,
+              false,
+              [1]
+            ]
+          ]
+        }
+      };
+      for (int i = 0; i < path.length; i++) {
+        final r = engine.evaluate(frame(i));
+        expect(r['steps'], i);
+        expect(r['outOfSync'], isNot(true));
+        expect(r['cleared'], i == 3 ? 3 : 0);
+      }
+      engine.close();
+      final replay = engine.evaluate(frame(3));
+      expect(replay['restoredItems'], isNotNull);
+      expect(replay['steps'], 3);
+    });
+
     test('only one verified blind stack has another tile at its centre', () {
       mappedStart(0);
       accepted(mappedShot(0, [1]));
