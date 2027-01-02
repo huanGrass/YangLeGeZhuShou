@@ -60,11 +60,7 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
         marks.add([f.x, f.y, f.unit, '', 'tool', f.width, f.height]);
       }
     } else {
-      if (info['scoreMode'] == 'revive') {
-        tip = '这一步可能需要复活';
-      } else if (info['risk'] is String) {
-        tip = info['risk'];
-      }
+      tip = b.pickWarning ?? '';
       final ranked = b.ranked(limit);
       final steps = b.numbered;
       // The first stepCount entries are always in click order. Additional

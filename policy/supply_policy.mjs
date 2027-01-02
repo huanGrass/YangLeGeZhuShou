@@ -221,6 +221,9 @@ function choose(v,mem,opt,stock,reportScores) {
     // Only combinations reachable before the tray fills compete in this
     // branch. Any ready member can be taken first and still complete the set.
     const triples=reportScores ? Array(cards.length).fill(null) : null;
+    // A score penalty cannot stop a route whose only first pick is the
+    // tile just returned. It may still participate later in the route.
+    const blockedFirst=ready.length>1 ? v.lastUndo : null;
     const ids=[], h=held.slice(), s=free.slice();
     function score(a,b=-1,c=-1) {
         ids.length=0;
@@ -238,9 +241,11 @@ function choose(v,mem,opt,stock,reportScores) {
             peak=Math.max(peak,depth[j]);
             if(!t.ready) continue;
             s[f]--;
-            const x=depth[j]+.25*held[f]-(t.id===v.lastUndo?20:0);
+            if(t.id===blockedFirst) continue;
+            const x=depth[j]+.25*held[f];
             if(x>rank) {rank=x;pick=j;}
         }
+        if(pick<0) return;
         let debt=left;
         for(let k=2;k>=1;k--) for(let f=1;f<18;f++) {
             if(h[f]===k && s[f]>=3-k && debt+3-k<=7) debt-=k;
@@ -248,7 +253,8 @@ function choose(v,mem,opt,stock,reportScores) {
         const value=peak+(opt.sum??.55)*work/Math.sqrt(ids.length)-
             (opt.debt??1)*debt*debt-(opt.load??.5)*left-(opt.cost??.4)*ids.length;
         if(triples) for(const j of ids) {
-            if(cards[j].ready && (triples[j]===null || value>triples[j])) triples[j]=value;
+            if(cards[j].ready && cards[j].id!==blockedFirst &&
+               (triples[j]===null || value>triples[j])) triples[j]=value;
         }
         if(value>top) {top=value;first=pick;}
     }
@@ -322,7 +328,8 @@ function choose(v,mem,opt,stock,reportScores) {
         if(values) values.fill(null);
         for(const i of ready) {
             const c=cards[i], f=c.face;
-            const value=depth[i]+(opt.pair??1.5)*held[f]+.6*(free[f]-1)-(c.id===v.lastUndo?20:0);
+            if(c.id===blockedFirst) continue;
+            const value=depth[i]+(opt.pair??1.5)*held[f]+.6*(free[f]-1);
             if(values) values[i]=value;
             if(value>best) {first=i;best=value;}
         }

@@ -121,6 +121,17 @@ export function knownClears(view, memory, pick, goal) {
     return 1;
 }
 
+// On the second pick after undo, a new clear or a live timer can make
+// the restored occurrence useful again. Other copies remain selectable.
+export function guardReturnedPick(view, memory, id) {
+    const {cards,tray}=view;
+    const returned=cards.find(c=>c.ready && c.id===id);
+    if (!returned || returned.gold>0 || tray.filter(f=>f===returned.face).length===2 ||
+        !cards.some(c=>c.ready && c.id!==id)) return;
+    if (tray.length>=4 && tray.length<7 && exits(view,memory).has(id)) return;
+    view.lastUndo=id;
+}
+
 export function protect(view, memory, action, scores) {
     const {tray,items}=view;
     // Leave all ranking and item decisions to the original policy until

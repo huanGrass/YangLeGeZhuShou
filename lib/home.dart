@@ -24,6 +24,8 @@ class AssistantHome extends StatelessWidget {
     required this.onLimit,
     this.multiStep = false,
     this.onMultiStep,
+    this.autoCalibrate = true,
+    this.onAutoCalibrate,
     required this.onItem,
     required this.onReset,
     this.patternCount,
@@ -63,6 +65,8 @@ class AssistantHome extends StatelessWidget {
   final ValueChanged<int> onLimit;
   final bool multiStep;
   final ValueChanged<bool>? onMultiStep;
+  final bool autoCalibrate;
+  final ValueChanged<bool>? onAutoCalibrate;
   final int? patternCount;
   final VoidCallback? onReset, onPreview, onChangeSkin;
   final VoidCallback onUpdates;
@@ -430,6 +434,11 @@ class AssistantHome extends StatelessWidget {
           Divider(height: compact ? 16 : 20, color: line),
           _row('牌面评分',
               _options(const {1: '最优', 3: '前三', 110: '全部'}, limit, onLimit)),
+          const SizedBox(height: 6),
+          _row(
+              '取牌核对',
+              _options(const {true: '自动校准', false: '严格核对'}, autoCalibrate,
+                  onAutoCalibrate)),
           MergeSemantics(
               child: InkWell(
             onTap: onMultiStep == null ? null : () => onMultiStep!(!multiStep),
@@ -500,9 +509,13 @@ class AssistantHome extends StatelessWidget {
                   decoration: BoxDecoration(
                       color: mint, borderRadius: BorderRadius.circular(7)),
                   child: Text(
-                      stats['learning'] == false
-                          ? '接入后 $steps 步'
-                          : '已走 $steps 步',
+                      stats['estimatedSteps'] != null
+                          ? '推算到第 ${stats["estimatedSteps"]} 步'
+                          : stats['calibration'] == 'visible'
+                              ? '已确认 $steps 步'
+                              : stats['learning'] == false
+                                  ? '接入后 $steps 步'
+                                  : '已走 $steps 步',
                       style: const TextStyle(
                           fontWeight: FontWeight.w600,
                           fontSize: 12,
@@ -619,6 +632,11 @@ class AssistantHome extends StatelessWidget {
   String get _mapSummary {
     if (stats['intro'] == true || stats.isEmpty) return '从第二关开局开始记录';
     if (stats['outOfSync'] == true) return '已保留上次确认的记录';
+    if (stats['calibration'] == 'quick') return '按当前明牌快速推荐';
+    if (stats['estimatedSteps'] != null) {
+      final hint = stats['calibration'] == 'recommended' ? '按金框推算' : '按牌面推算';
+      return '$hint · 已确认至第 ${stats["rejoinedAt"]} 步';
+    }
     if (stats['rejoinedAt'] case final int step) {
       return '第 $step 步后重新接入，按当前牌面提示';
     }

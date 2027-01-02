@@ -6,6 +6,7 @@ import {prepareShape,ShapeMemory} from './gold_open_play.mjs';
 import {prepareWork} from './supply_policy.mjs';
 import {liveLayers} from './gold_live_layers.mjs';
 import {surfacePressure} from './screen_pressure.mjs';
+import {validPath} from './screen_gold_memory.mjs';
 
 const stride=512, site=id=>Math.floor(id/stride);
 const overlap=(a,b)=>Math.max(Math.abs(a%stride-b%stride),Math.abs(site(a)-site(b)))<8;
@@ -245,6 +246,30 @@ export class Remaining {
         const i=this.blindSlot(s,card);
         return i>=0 && this.blindSlot(s,next)===i;
     }
+    // A missing stripe can make the departing card look ordinary. Require
+    // three unique blind sites in order, plus every newly measured layer.
+    // The old observation stays intact for undo and checkpoint replay.
+    blindJump(s,card,next){
+        const unit=s.pitch/8;
+        const dx=Math.round((next.x-card.x)/(2*unit)),dy=Math.round((next.y-card.y)/(2*unit));
+        const {rim,stack}=next;
+        if(Math.abs(dx)+Math.abs(dy)!==1 || stack?.bolts?.length)return false;
+        if(rim && (rim.dx!==dx || !dx || !Number.isInteger(rim.count) ||
+            rim.count<2 || rim.count>48))return false;
+        if(stack && (!validPath(stack.path) || stack.remaining!==stack.path.length ||
+           stack.path[1][0]!==dx || stack.path[1][1]!==dy ||
+           (rim && rim.count!==stack.remaining)))return false;
+        const at=(x,y)=>this.blindSlot(s,{x,y,blind:true});
+        const sites=[at(card.x,card.y),at((card.x+next.x)/2,(card.y+next.y)/2),
+            this.blindSlot(s,next)];
+        const depth=stack?.remaining??rim?.count??1;
+        for(let i=1;i<depth;i++){
+            const [u,v]=stack?.path[i]??[i*dx,0];
+            sites.push(at(next.x+u*unit,next.y+v*unit));
+        }
+        if(sites.some((j,i)=>j<0 || i>0 && j<=sites[i-1]))return false;
+        return this.untouched(s,sites);
+    }
     // Removing the corner of a bent pile at payout can leave two
     // diagonally adjacent tops. Both ends and exactly one intervening
     // corner must exist in order in the pre-payout layout.
@@ -259,10 +284,13 @@ export class Remaining {
         if(Math.min(across,down)!==-1)return false;
         const mid=Math.max(across,down);
         if(mid<=a || mid>=b)return false;
+        return this.untouched(s,[a,mid,b]);
+    }
+    untouched(s,sites){
         const taken=s.goldMap.taken;
         for(let i=this.paidAt;i<taken.length;i++){
             const c=taken[i];
-            if(!c.reserve && [a,mid,b].some(j=>{
+            if(!c.reserve && sites.some(j=>{
                 const [x,y]=this.unpicked[j];
                 return Math.max(Math.abs(c.x-x),Math.abs(c.y-y))<.06*s.pitch;
             }))return false;

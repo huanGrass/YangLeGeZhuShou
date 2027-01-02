@@ -256,6 +256,161 @@ void main() {
     expect(r['cleared'], 3);
   });
 
+  for (final shuffled in [false, true]) {
+    test('paid gap keeps the last checkpoint, changed reserve=$shuffled', () {
+      const faces = [11, 12, 13, 1, 10, 2, 3, 10, 3, 3, 2, 9];
+      final board = [
+        for (final (i, c) in row(12, 360).indexed) {...c, 'face': faces[i]},
+        ...row(6, 820)
+      ];
+      Json shot(List<Json> cards, List<int> tray, List<int> stored) {
+        final input = view([
+          ...cards,
+          for (final (i, f) in stored.indexed)
+            if (f != 0) reserve(i, f)
+        ], tray);
+        if (stored.isNotEmpty) input['items']['move_out'] = false;
+        return input;
+      }
+
+      for (var n = 0; n < 10; n++) {
+        final timer = card(160 + 45 * (n % 2), 180, 17)..['gold'] = 4;
+        final input = shot([...board, timer], List.filled(n % 3, 17), []);
+        expect(engine.evaluate(input)['collected'], n);
+      }
+      for (var n = 0; n <= 6; n++) {
+        final input = shot(board.sublist(n), faces.sublist(0, n), []);
+        expect(engine.evaluate(input)['steps'], 10 + n);
+      }
+      final rowBefore = faces.sublist(0, 3);
+      final transfer = shot(board.sublist(6), [1, 10, 2], rowBefore)
+        ..['spent'] = ['move_out'];
+      expect(engine.evaluate(transfer)['usedItem'], 'move_out');
+      final prior = shot(board.sublist(7), [1, 10, 2, 3], rowBefore);
+      expect(engine.evaluate(prior)['steps'], 17);
+      final saved = engine.read('round-v1.json');
+      expect(saved, isNotEmpty);
+      final now = shuffled
+          ? shot([
+              for (final (i, c) in board.skip(8).indexed)
+                {...c, 'face': 4 + i % 4}
+            ], [
+              4,
+              5,
+              6,
+              7
+            ], [
+              0,
+              5,
+              6
+            ])
+          : shot([
+              ...board.skip(8),
+              card(254, 495, 5),
+              card(255, 360, 6),
+              card(135, 360, 8)
+            ], [
+              1,
+              2,
+              3,
+              3
+            ], rowBefore);
+      if (shuffled) {
+        now['items']['shuffle'] = false;
+        now['spent'] = ['shuffle'];
+      }
+      for (final bad in [
+        {
+          ...now,
+          'spent': ['undo']
+        },
+        {...now, 'returned': true},
+        {
+          ...now,
+          'tray': [1, 2, 10, 4]
+        },
+        {...now, 'pendingShuffle': true},
+      ]) {
+        expect(engine.evaluate(bad)['outOfSync'], true);
+        expect(engine.read('round-v1.json'), saved);
+      }
+      final resumed = engine.evaluate(now);
+      expect(resumed['resumedVisible'], true);
+      expect(resumed['rejoinedAt'], 17);
+      expect(resumed['index'], isNotNull);
+      expect(resumed['item'], isNull);
+      expect(resumed['paid'], true);
+      expect(resumed['collected'], 10);
+      expect(resumed['learning'], false);
+      expect(engine.evaluate(now)['steps'], 0);
+      expect(engine.read('round-v1.json'), saved);
+      expect(engine.evaluate(prior)['steps'], 17);
+      engine.close();
+      final restored = engine.evaluate(prior);
+      expect(restored['restoredItems'], isNotNull);
+      expect(restored['steps'], 17);
+    });
+  }
+
+  test('a reserve bolt triple reveals one known column beside a survivor', () {
+    const faces = [11, 1, 2, 4, 17, 10, 5, 5, 5, 7, 17, 17];
+    final board = [
+      for (final (i, c) in row(12, 180).indexed)
+        {...c, 'face': faces[i], if (faces[i] == 17) 'gold': 0},
+      ...row(6, 720)
+    ];
+    Json snap(int n, List<int> hand, List<int> stored, {String? item}) {
+      final input = view([
+        for (final c in board.skip(n)) {...c},
+        for (final (i, f) in stored.indexed)
+          if (f != 0) reserve(i, f)
+      ], hand)
+        ..['rules'] = 'gold';
+      if (stored.isNotEmpty) input['items']['move_out'] = false;
+      if (n >= 8 && hand.length < 7) input['items']['revive'] = false;
+      if (item != null) input['spent'] = [item];
+      return input;
+    }
+
+    void accept(Json frame) =>
+        expect(engine.evaluate(frame)['outOfSync'], isNot(true));
+    for (int n = 0; n <= 6; n++) {
+      accept(snap(n, faces.sublist(0, n), []));
+    }
+    accept(snap(6, [4, 17, 10], [11, 1, 2], item: 'move_out'));
+    accept(snap(6, [4, 17, 10, 1], [11, 0, 2]));
+    for (int n = 6; n <= 8; n++) {
+      accept(snap(n, [4, 17, 10, 1, 2, ...faces.sublist(6, n)], [11]));
+    }
+    accept(snap(8, [1, 2, 5, 5], [4, 17, 10], item: 'revive'));
+    accept(snap(8, [1, 2, 5, 5, 4], [0, 17, 10]));
+    for (int n = 9; n <= 12; n++) {
+      accept(snap(n, [1, 2, 4, ...faces.sublist(9, n)], [0, 17, 10]));
+    }
+    final saved = engine.read('round-v1.json');
+    Json reveal(List<int> row) => snap(12, [1, 2, 4, 7], row);
+    for (final bad in [
+      reveal([13, 0, 10]),
+      reveal([11, 0, 9]),
+      reveal([11, 0, 10])..['tray'] = [1, 2, 7, 4],
+      reveal([11, 0, 10])..['cards'][0]['face'] = 8,
+      reveal([11, 0, 10])..['spent'] = ['shuffle'],
+    ]) {
+      expect(engine.evaluate(bad)['outOfSync'], true);
+      expect(engine.read('round-v1.json'), saved);
+    }
+    final next = reveal([11, 0, 10]);
+    final result = engine.evaluate(next);
+    expect(result['outOfSync'], isNot(true));
+    expect(result['steps'], 16);
+    expect(result['cleared'], 6);
+    expect(result['collected'], 0);
+    engine.close();
+    final restored = engine.evaluate(next);
+    expect(restored['restoredItems'], isNotNull);
+    expect(restored['steps'], 16);
+  });
+
   test(
       'a covered reserve row reappears only with its original faces and columns',
       () {

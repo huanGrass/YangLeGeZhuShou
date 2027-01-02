@@ -69,13 +69,18 @@ class DiagnosticHistory {
       _add('第 $steps 步后待核对 · 底槽 ${b.hand.length}/7');
       return;
     }
-    _verifiedAt = _clock.elapsedMilliseconds;
+    if (a['calibration'] == null) _verifiedAt = _clock.elapsedMilliseconds;
     final used = items[a['usedItem']];
     final proposed = items[a['item']];
     final recovered = a['recovered'];
     final best = b.best;
     _add([
-      '第 $steps 步',
+      if (a['estimatedSteps'] case final int estimate)
+        '推算第 $estimate 步（已确认 $steps 步）'
+      else if (a['calibration'] == 'visible')
+        '按当前牌面提示（已确认 $steps 步）'
+      else
+        '第 $steps 步',
       '底槽 ${b.hand.length}/7',
       if (used != null) '已用$used',
       if (recovered is int && recovered > 0) '补算 $recovered 张',

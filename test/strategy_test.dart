@@ -2657,44 +2657,57 @@ globalThis.advise=message=>{
     }
   }, skip: skip);
 
-  test('an ambiguous stack keeps the verified game until the slide arrives',
-      () {
-    final engine = create();
-    final play = Play(engine);
-    final cards = [...exposed, card(180, 980, 6, depth: 4)];
-    play.analyze(scan(cards), {
-      'items': {'shuffle': false}
-    });
-    final rest = cards.skip(1).toList();
-    final picked = play.analyze(scan(rest, hand: [2]), {});
-    expect(picked['verifiedSteps'], 1);
-    final checkpoint = engine.read('round-v1.json');
-    final stuck = scan(rest, hand: [2, 6]);
-    final pending = play.analyze(stuck, {});
-    expect(pending['awaitingMove'], true);
-    expect(pending['verifiedSteps'], 1);
-    // Even a stale request from the old UI cannot detach a verified game.
-    final retry = play.analyze(stuck, {'resume': true});
-    expect(retry['outOfSync'], true);
-    expect(retry['learning'], true);
-    expect(retry['index'], isNull);
-    expect(retry['verifiedSteps'], 1);
-    expect(engine.read('round-v1.json'), checkpoint);
-    final moved = scan(
-        [...rest.take(rest.length - 1), card(180, 969, 6, depth: 3)],
-        hand: [2, 6]);
-    final next = play.analyze(moved, {});
-    expect(next['outOfSync'], isNot(true));
-    expect(next['verifiedSteps'], 2);
-    expect(next['inventory']['shuffle'], false);
-    expect(next['learning'], true);
-    engine.close();
-    final restored = Play(engine).analyze(moved, {});
-    expect(restored['verifiedSteps'], 2);
-    expect(restored['inventory']['shuffle'], false);
-    play.reset();
-    expect(engine.exists('round-v1.json'), false);
-  }, skip: skip);
+  for (final automatic in [true, false]) {
+    test(
+        'an ambiguous stack keeps the verified game until the slide arrives, auto=$automatic',
+        () {
+      final engine = create();
+      final play = Play(engine);
+      final cards = [...exposed, card(180, 980, 6, depth: 4)];
+      play.analyze(scan(cards), {
+        'items': {'shuffle': false}
+      });
+      final rest = cards.skip(1).toList();
+      final picked = play.analyze(scan(rest, hand: [2]), {});
+      expect(picked['verifiedSteps'], 1);
+      final checkpoint = engine.read('round-v1.json');
+      final stuck = scan(rest, hand: [2, 6]);
+      final options = {if (!automatic) 'autoCalibrate': false};
+      final pending = play.analyze(stuck, options);
+      expect(pending['verifiedSteps'], 1);
+      // Even a stale request from the old UI cannot detach a verified game.
+      final retry = play.analyze(stuck, {...options, 'resume': true});
+      if (automatic) {
+        expect(pending['calibration'], 'recommended', reason: '$pending');
+        expect(pending['estimatedSteps'], 2);
+        expect(retry['learning'], false);
+        expect(retry['index'], isNotNull);
+        expect(retry['outOfSync'], isNot(true));
+      } else {
+        expect(pending['awaitingMove'], true);
+        expect(retry['outOfSync'], true);
+        expect(retry['learning'], true);
+        expect(retry['index'], isNull);
+      }
+      expect(retry['verifiedSteps'], 1);
+      expect(engine.read('round-v1.json'), checkpoint);
+      final moved = scan(
+          [...rest.take(rest.length - 1), card(180, 969, 6, depth: 3)],
+          hand: [2, 6]);
+      final next = play.analyze(moved, options);
+      if (automatic) expect(next['recalibrated'], true);
+      expect(next['outOfSync'], isNot(true));
+      expect(next['verifiedSteps'], 2);
+      expect(next['inventory']['shuffle'], false);
+      expect(next['learning'], true);
+      engine.close();
+      final restored = Play(engine).analyze(moved, {});
+      expect(restored['verifiedSteps'], 2);
+      expect(restored['inventory']['shuffle'], false);
+      play.reset();
+      expect(engine.exists('round-v1.json'), false);
+    }, skip: skip);
+  }
 
   test('an unexplained empty tray cannot relabel a game as an opening', () {
     final engine = create();

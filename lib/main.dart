@@ -221,6 +221,8 @@ class _ReviewState extends State<ReviewPage> {
   late int _limit = _live == null ? 3 : 1;
   bool? _multiStepPreference;
   bool get _multiStep => _multiStepPreference ?? false;
+  bool? _calibrationPreference;
+  bool get _autoCalibrate => _calibrationPreference ?? true;
   Completer<void>? _sampling;
   String _notice = '';
   Diagnostic? _report;
@@ -316,23 +318,40 @@ class _ReviewState extends State<ReviewPage> {
     }
   }
 
-  Future<void> _loadMultiStep() async {
+  Future<void> _loadPreferences() async {
+    try {
+      final file = File('${(await _dataFolder()).path}/auto-calibrate.txt');
+      if (mounted &&
+          _calibrationPreference == null &&
+          file.existsSync() &&
+          file.readAsStringSync().trim() == '0') {
+        _setPreference(false, calibration: true, save: false);
+      }
+    } on Exception {
+      // Auto calibration is enabled on first launch.
+    }
     try {
       final file = File('${(await _dataFolder()).path}/multi-step.txt');
       if (!mounted || _multiStepPreference != null) return;
       if (file.existsSync() && file.readAsStringSync().trim() == '1') {
-        _setMultiStep(true, save: false);
+        _setPreference(true, save: false);
       }
     } on Exception {
       // Missing or unreadable preferences leave single-step hints enabled.
     }
   }
 
-  Future<void> _setMultiStep(bool enabled, {bool save = true}) async {
+  Future<void> _setPreference(bool enabled,
+      {bool calibration = false, bool save = true}) async {
     _hints.clear();
     setState(() {
-      _multiStepPreference = enabled;
-      if (_monitor && !_manual && _issue == null) {
+      if (calibration) {
+        _calibrationPreference = enabled;
+        _cancelMoveWait();
+      } else {
+        _multiStepPreference = enabled;
+      }
+      if (_monitor && !_manual && (_issue == null || calibration)) {
         _version++;
         _stability.reset();
         _retirePosition();
@@ -343,11 +362,13 @@ class _ReviewState extends State<ReviewPage> {
     }
     if (save && !Platform.environment.containsKey('FLUTTER_TEST')) {
       try {
-        final file = File('${(await _dataFolder()).path}/multi-step.txt');
+        final name = calibration ? 'auto-calibrate' : 'multi-step';
+        final file = File('${(await _dataFolder()).path}/$name.txt');
         file.parent.createSync(recursive: true);
-        file.writeAsStringSync(_multiStep ? '1' : '0');
+        file.writeAsStringSync(
+            (calibration ? _autoCalibrate : _multiStep) ? '1' : '0');
       } on Exception {
-        if (mounted) _message('多步推荐设置仅在本次运行生效。');
+        if (mounted) _message('${calibration ? "取牌核对" : "多步推荐"}设置仅在本次运行生效。');
       }
     }
   }
@@ -363,6 +384,7 @@ class _ReviewState extends State<ReviewPage> {
             {
               if (_betweenBoards) 'returned': true,
               if (_multiStep) 'multiStep': true,
+              'autoCalibrate': _autoCalibrate,
               ...options,
             },
             progress);
@@ -396,6 +418,14 @@ class _ReviewState extends State<ReviewPage> {
     _gameWait ??= Timer(const Duration(seconds: 10), () {
       if (mounted) setState(() {});
     });
+  }
+
+  FrameIssue? _blockingIssue(Board board) {
+    final issue = FrameIssue.fromAdvice(board);
+    if (_autoCalibrate &&
+        issue?.code == 'P02' &&
+        (board.best != null || board.advice['item'] != null)) return null;
+    return issue;
   }
 
   void _accept(ScanResult frame, {int? liveId, LiveTiming? timing}) {
@@ -435,7 +465,15 @@ class _ReviewState extends State<ReviewPage> {
     _notice = '';
     _issue = _reviewMove
         ? _pendingMove
-        : FrameIssue.fromAdvice(b)?.withPixels(b, frame.pixels, timing: timing);
+        : _blockingIssue(b)?.withPixels(b, frame.pixels, timing: timing);
+    final warning = FrameIssue.fromAdvice(b);
+    if (_issue == null && warning != null) {
+      _lastDiagnosis =
+          (code: warning.code, text: '${warning.title} · ${warning.detail}');
+    }
+    if (result['scoreFailure'] case final String code) {
+      _lastDiagnosis = (code: code, text: '$code · 评分未及时完成，已按当前明牌快速推荐');
+    }
   }
 
   Future<void> _adjust([Map<String, dynamic> options = const {}]) async {
@@ -460,7 +498,7 @@ class _ReviewState extends State<ReviewPage> {
       if (!_current(version)) return;
       if (b.observed.isNotEmpty) b.apply(result);
       final needsImage =
-          FrameIssue.awaitingPick(b) || FrameIssue.fromAdvice(b) != null;
+          FrameIssue.awaitingPick(b) || _blockingIssue(b) != null;
       final original = needsImage ? await _forDiagnostic(frame, id) : frame;
       if (_current(version))
         _accept(original,
@@ -499,7 +537,7 @@ class _ReviewState extends State<ReviewPage> {
       final testing = Platform.environment.containsKey('FLUTTER_TEST');
       if (!testing || widget.cloud != null) _syncMaps();
       if (!testing) {
-        _loadMultiStep();
+        _loadPreferences();
         _checkAtStartup();
       }
     });
@@ -856,7 +894,7 @@ class _ReviewState extends State<ReviewPage> {
           result = await _plan(b, const {}, trace.planning);
           if (!_current(version)) return null;
           b.apply(result);
-          problem = FrameIssue.fromAdvice(b);
+          problem = _blockingIssue(b);
         } catch (e) {
           result = null;
           problem = FrameIssue.describe(e is String ? e : 'planner', b);
@@ -1061,7 +1099,9 @@ class _ReviewState extends State<ReviewPage> {
         final result = candidate.board.advice;
         final warning = result['issue'];
         if ((result['outOfSync'] == true && result['awaitingMove'] != true ||
-                warning is String && warning.isNotEmpty) &&
+                warning is String &&
+                    warning.isNotEmpty &&
+                    _blockingIssue(candidate.board) != null) &&
             !_stability.readyForIssue) {
           _stability.pending = candidate;
           return _settling();
@@ -1226,7 +1266,10 @@ class _ReviewState extends State<ReviewPage> {
         onToggle: _manual && !_monitor ? null : _toggle,
         limit: _limit,
         multiStep: _multiStep,
-        onMultiStep: _manual ? null : _setMultiStep,
+        onMultiStep: _manual ? null : _setPreference,
+        autoCalibrate: _autoCalibrate,
+        onAutoCalibrate:
+            _manual ? null : (v) => _setPreference(v, calibration: true),
         onLimit: (v) {
           _hints.clear();
           setState(() => _limit = v);

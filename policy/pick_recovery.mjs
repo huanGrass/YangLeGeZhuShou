@@ -1,4 +1,5 @@
 import {insert} from './screen_hint_session.mjs';
+import {validPath} from './screen_gold_memory.mjs';
 
 // Only examine unsuccessful observations. Coordinates and face IDs are
 // already aligned to the last verified session, including reserve columns.
@@ -8,6 +9,155 @@ const near=(a,b,pitch)=>!!a.reserve===!!b.reserve &&
 const point=c=>[c.x,c.y,c.face,c.reserve?'reserve':c.blind?'stack':'board'];
 const same=(a,b)=>a.length===b.length && a.every((f,i)=>b[i]===f);
 const ordinary=c=>!c.marked && c.gold==null && !c.stack?.bolts?.length && c.face>=1 && c.face<=16;
+
+function paidView(game,input){
+    const s=game.session, old=game.frame?.view;
+    if(!old || !game.paid || !s.activeGold || s.mode!=='gold' || !s.goldMap?.after ||
+       s.collected!==s.lightningGoal || game.simulating || input.returned ||
+       input.confirmPick!=null || input.pendingShuffle || input.victory ||
+       input.reviveUncertain || input.repeatTray || input.colorFaces?.length ||
+       Math.abs(input.pitch-s.pitch)>.02*s.pitch || old.tray.length>=7 || input.tray.length>=7)
+        return null;
+    return old;
+}
+
+// The tray is consistent with a missed triple and one other draw.
+// It cannot tell which buried layers were used or in what order.
+function paidGap(old,input,pitch){
+    const before=tops(old), after=tops(input);
+    const lost=before.filter(c=>!after.some(t=>near(c,t,.08*pitch) && c.face===t.face));
+    const added=after.filter(t=>!before.some(c=>near(c,t,.08*pitch) && c.face===t.face));
+    if(lost.some(c=>c.reserve) || added.some(c=>c.reserve) ||
+       lost.length<1 || lost.length>3 || added.length<1 ||
+       before.filter(c=>!c.reserve && !c.blind && !lost.includes(c)).length<3)return false;
+    const removed=old.tray.filter(f=>!input.tray.includes(f));
+    if(removed.length!==1 || !lost.some(c=>c.face===removed[0]))return false;
+    const rest=old.tray.filter(f=>f!==removed[0]);
+    return before.some(c=>!c.reserve && same(insert(rest,c.face),input.tray));
+}
+
+// A long interruption, possibly including shuffle, can replace every
+// face. Require surviving board positions, the same reserve columns and
+// compatible inventory. Never use this as evidence of a particular pick.
+function paidInterruption(old,input,pitch){
+    const before=tops(old), after=tops(input);
+    const row=before.filter(c=>c.reserve), seen=after.filter(c=>c.reserve);
+    if(row.length!==3 || seen.length!==2 ||
+       seen.some(t=>!row.some(c=>near(c,t,.15*pitch))))return false;
+    const board=after.filter(c=>!c.reserve);
+    const aligned=board.filter(t=>before.some(c=>near(c,t,.06*pitch)));
+    const changed=board.filter(t=>!before.some(c=>near(c,t,.1*pitch) && c.face===t.face));
+    return aligned.length>=3 && changed.length>=4 && changed.length*2>=board.length &&
+        input.tray.length>=3 && input.tray.every(f=>!old.tray.includes(f));
+}
+
+const diagonal=(a,b,p)=>Math.abs(Math.abs(a.x-b.x)/p-.5)<.04 &&
+    Math.abs(Math.abs(a.y-b.y)/p-.5)<.04;
+
+// An unmeasured jump cannot establish a layer without the original map.
+// Only use it for local advice when the new path agrees with the rim.
+function visibleShift(game,old,input,pitch){
+    if(input.spent?.length || input.tray.length!==old.tray.length+1)return false;
+    if(diagonalReveal(game,old,input,true))return true;
+    if(game.session.remaining?.template)return false;
+    const after=tops(input);
+    for(const c of tops(old)){
+        if(c.reserve || c.rim || c.stack || !ordinary(c) ||
+           !same(insert(old.tray,c.face),input.tray))continue;
+        for(const t of after){
+            if(t.reserve || !t.blind || c.face!==t.face || !ordinary(t))continue;
+            const x=(t.x-c.x)/pitch, y=(t.y-c.y)/pitch;
+            if(t.rim?.count>=2 && t.rim.count===t.stack?.remaining &&
+               validPath(t.stack.path) && t.stack.path.length===t.rim.count &&
+               t.stack.path[1][0]===t.rim.dx && Math.abs(t.rim.dx)===1 &&
+               Math.abs(x-.25*t.rim.dx)<.025 && Math.abs(y)<.025 &&
+               game.stationaryBackground(input,c,t))return true;
+        }
+    }
+    return false;
+}
+
+function canResumeGold(game,input){
+    const s=game.session, old=game.frame?.view, p=s.pitch;
+    if(!old || s.mode!=='gold' || game.simulating || game.interrupted ||
+       input.pendingShuffle || input.confirmPick!=null || input.returned || input.reviveUncertain ||
+       input.colorFaces?.length || Math.abs(input.pitch-p)>.02*p ||
+       !input.tray.length || input.tray.length>5 ||
+       input.tray.some((f,i)=>i-input.tray.indexOf(f)>1) ||
+       Object.keys(s.items).some(k=>!!s.items[k]!==!!input.items[k] &&
+           !(k==='shuffle' && s.items[k] && input.spent?.includes(k))))return false;
+    const now=tops(input);
+    if(now.some(c=>c.marked || !c.face || c.gold>0 || c.stack?.bolts?.length ||
+       now.some(t=>t!==c && near(c,t,.85*p))))return false;
+    if(!game.paid){
+        // No saved lower row. A spent pair of transfers, a reserve
+        // lightning triple and a stationary board support local advice
+        // only. A contradictory known row must still stop the transition.
+        if(game.awaitingMove || !game.matched || game.buriedRow!=null || input.spent?.length ||
+           s.items.move_out || s.items.revive || old.tray.length!==input.tray.length+2 ||
+           !same(insert(old.tray,17),input.tray))return false;
+        const before=tops(old), row=before.filter(c=>c.reserve), seen=now.filter(c=>c.reserve);
+        const gone=row.filter(c=>!seen.some(t=>near(c,t,.35*p)));
+        const added=seen.filter(t=>!row.some(c=>near(c,t,.35*p)));
+        return before.length===now.length && before.length-row.length>=3 &&
+            row.length===2 && seen.length===2 && gone.length===1 && gone[0].face===17 &&
+            added.length===1 && Math.abs(added[0].y-gone[0].y)<.25*p &&
+            before.every(c=>c===gone[0] || now.some(t=>near(c,t,.06*p) && c.face===t.face));
+    }
+    if(!paidView(game,input) || input.spent?.some(k=>k!=='shuffle'))return false;
+    if(game.awaitingMove)return visibleShift(game,old,input,p);
+    if(old.tray.length!==input.tray.length || same(old.tray,input.tray))return false;
+    return (!input.spent?.length && paidGap(old,input,p)) || paidInterruption(old,input,p);
+}
+
+// At payout a newly uncovered edge can look striped. A half-tile reveal
+// in both axes is distinct from a slide. Account for every other top,
+// including the reserve, before disregarding the old stripe reading.
+function diagonalReveal(game,old,input,local){
+    const s=game.session;
+    const before=tops(old), after=tops(input), rest=new Set(after), p=s.pitch;
+    if(before.length!==after.length)return null;
+    let lost=null, anchors=0;
+    for(const c of before){
+        const peers=after.filter(t=>near(c,t,.35*p));
+        if(!peers.length){
+            if(lost || c.reserve || !ordinary(c) || !same(insert(old.tray,c.face),input.tray))return null;
+            lost=c;
+            continue;
+        }
+        const [t]=peers;
+        // An offset approaching a full slide supports local advice only.
+        const margin=c.blind || t.blind ? (local ? .10 : .075) : .035;
+        if(peers.length!==1 || !rest.delete(t) || t.face!==c.face || !near(c,t,margin*p))return null;
+        if(!c.blind && !t.blind && !c.reserve)anchors++;
+    }
+    if(!lost || anchors<3 || rest.size!==1)return null;
+    const [shown]=rest;
+    if(shown.reserve || shown.blind || !ordinary(shown) || !diagonal(lost,shown,p))return null;
+    const value={...lost,blind:false};
+    delete value.stack;
+    delete value.rim;
+    if(s.remaining?.template){
+        if(!s.remaining.copiesAt(s,value) || !s.remaining.copiesAt(s,shown))return null;
+    }else if(lost.blind){
+        const below=old.cards.filter(t=>t.parents.length===1 && t.parents[0]===old.cards.indexOf(lost) &&
+            near(t,shown,.045*p) && t.face);
+        if(!below.length && !local || below.some(t=>t.face!==shown.face))return null;
+    }
+    return {lost,value};
+}
+
+export function paidReveal(game,input){
+    const old=paidView(game,input), s=game.session;
+    if(!old || !game.awaitingMove || input.spent?.length || !old.items ||
+       Object.keys(old.items).some(k=>!!old.items[k]!==!!input.items[k]))return null;
+    const reveal=diagonalReveal(game,old,input,false);
+    if(!reveal)return null;
+    const {lost,value}=reveal;
+    if(s.token(value)!==s.token(lost))return null;
+    const frame=game.project(input,lost);
+    return frame ? {frame,card:{value,index:old.cards.indexOf(lost)},hand:input.tray} : null;
+}
 
 // A pickup from a previously transferred row is not a new transfer.
 // Exactly one spent transfer rules out another card under a missing top.
@@ -61,6 +211,7 @@ function skippedLayers(game,now){
 // stationary anchors and a playable triple support *local* advice only.
 // They do not establish a tray path or authorize a checkpoint update.
 export function canResumeVisible(game,input){
+    if(game.session.activeGold)return canResumeGold(game,input);
     const old=ordinaryRetry(game,input,true), s=game.session;
     if(!old || game.awaitingMove || game.interrupted || !old.tray.length || !input.tray.length ||
        !old.tray.includes(input.tray[0]) || same(old.tray,input.tray) ||

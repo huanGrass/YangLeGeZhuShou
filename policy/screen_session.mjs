@@ -1,4 +1,4 @@
-import {boltsNeeded} from './lightning.mjs';
+import {fillsTray} from './lightning.mjs';
 // Same player for live frames and offline replays. Only visible cards, the tray
 // and explicitly confirmed actions enter the session. No simulator imports.
 import {initialShape} from './screen_structure.mjs';
@@ -70,6 +70,7 @@ export class ScreenSession {
         this.cleared=0;
         this.lastPick=null;
         this.lastUndo=null;
+        this.undoFollowup=null;
         this.pending=null;
         this.paused=null;
         this.conflict=false;
@@ -185,12 +186,7 @@ export class ScreenSession {
         const {v,index}=this.observe(view);
         // Extra outlines are actionable too. Check the observed card, not a
         // forecast or a remembered face, before offering the last slot.
-        const safeSlot=c=>{
-            if (v.tray.length!==6 || this.items.revive) return true;
-            const payout=boltsNeeded(v)===1 && c.face===17 && !c.reserve &&
-                Number.isInteger(c.gold) && c.gold>=1 && c.gold<=4;
-            return payout || v.tray.filter(f=>f===c.face).length===2;
-        };
+        const safeSlot=c=>this.items.revive || !fillsTray(v.tray,c,v.collected,v.lightningGoal);
         // Remembered or buried cards never get a label on a visible tile.
         this.scoreMode=null;
         const collect=scores && ((values,mode)=>{
@@ -222,7 +218,9 @@ export class ScreenSession {
         const {v,a,card}=this.pending;
         this.pending=null;
         this.policy.record(v,a);
+        const restored=this.lastUndo;
         this.lastUndo=null;
+        this.undoFollowup=null;
         if (typeof a==='number') {
             if (card.reserve) this.columns.get(Math.round(card.x/this.pitch)).pop();
             else {
@@ -231,6 +229,8 @@ export class ScreenSession {
                 this.round.confirm(card);
             }
             const triple=v.tray.filter(f=>f===card.face).length===2;
+            // Expire on confirmed actions, never on a repeated screenshot.
+            if(!triple && a!==restored)this.undoFollowup=restored;
             if (triple) {this.cleared+=3;this.totals[card.face]+=3;}
             this.lastPick=triple?null:{id:a,card};
         } else {

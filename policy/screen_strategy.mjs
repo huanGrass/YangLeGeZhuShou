@@ -7,7 +7,7 @@ import {createRunner} from './screen_hint.mjs';
 import {HintSession,ManualSession} from './screen_hint_session.mjs';
 import {undoSingle} from './supply_undo_single.mjs';
 import {planFixedBolts,retainedReserves,supplyGoldForShape} from './screen_gold.mjs';
-import {protect} from './tray_routes.mjs';
+import {guardReturnedPick,protect} from './tray_routes.mjs';
 import {forecastExit,probeAtFour,verifyProbe} from './tray_forecast.mjs';
 import {compareExits} from './supply_escape.mjs';
 import {preferVisibleMatch,rememberColumns,review,reviewLastMove,reviewTray} from './template_review.mjs';
@@ -15,7 +15,7 @@ import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap,recoverColorPair,recoverStackTurn,visiblePicks} from './snapshot_sequence.mjs';
 import {expectedMoves,matchExpected,remainingMoves} from './expected_moves.mjs';
-import {repeatCandidates,singleBoardSource,paidBoardSource,undoUnplaced,
+import {repeatCandidates,singleBoardSource,paidBoardSource,paidReveal,undoUnplaced,
     followRepeat,comparePicks,recoverPlainPick} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
@@ -57,9 +57,23 @@ const twelveGold={...gold,width:32,discount:.96,cost:2,focus:1.7,at:117,
 
 // With at most two misses to spare, give deadlines urgent weight from turn one.
 // Learned templates and older checkpoints still use the layout-based limit.
-function mappedGold(cloud,goal) {
+function mappedGold(cloud,goal,supply,slots) {
     const options=goal===12 ? twelveGold : gold;
     const spare=cloud?.lightningAllowance;
+    // An early transfer is costly on this long two-pile layout. Let
+    // the ordinary beam spend up to three spare timers before switching
+    // to urgent weights. A live last bolt still has its own guard.
+    if(goal===12 && spare===6 && slots?.length===282 && supply?.quotas?.length===14 &&
+       supply.lightning?.fixed?.length===12 && supply.lightning.random===6){
+        let blind=0,open=0,covers=0;
+        for(const [,,stack,above] of slots){
+            if(stack)blind++;
+            if(!above.length)open++;
+            covers=Math.max(covers,above.length);
+        }
+        if(blind===21 && open===36 && covers===42)
+            return {...options,planGold:{...options.planGold,limit:3}};
+    }
     return cloud?.mode==='gold' && Number.isInteger(spare) && spare>=0 && spare<=2 ?
         {...options,planGold:{...options.planGold,limit:0}} : options;
 }
@@ -139,7 +153,7 @@ class PlaySession extends ManualSession {
             decide:(v,report)=>{
                 // A verified final bolt can precede the actual reward frame.
                 // Do not run the paid-board projection on the old layout.
-                if(this.activeGold && !this.remaining && this.collected===this.lightningGoal){
+                if(this.activeGold && !this.goldMap.after && this.collected===this.lightningGoal){
                     this.check=null;
                     return null;
                 }
@@ -197,7 +211,7 @@ class PlaySession extends ManualSession {
                 verifyProbe(planned,this.base.memory,result,scores,colors,
                     this.mappedOrdinary ? this.supply : null,this.totals);
                 result.action=preferVisibleMatch(this,planned,result);
-                const bolt=this.activeGold && !this.remaining ?
+                const bolt=this.activeGold && !this.goldMap.after ?
                     immediateReward(v,result.action,this.goldPolicy.rewardStart) : null;
                 if(bolt!==null){
                     this.check={checked:true,action:bolt};
@@ -260,13 +274,16 @@ class PlaySession extends ManualSession {
             if(this.world)this.world.stacks=this.goldMap.stacks.archive;
         }
         applyStructure(this,view,obs);
+        if(this.undoFollowup!=null && !this.legacyBatch)
+            guardReturnedPick(v,this.base.memory,this.undoFollowup);
         this.refineOpening(view,obs);
         if(this.activeGold){
             if(!this.complete){
                 const memory=this.base.memory,prior=memory.pressure;
                 memory.pressure=(current=v)=>this.goldMap.adjust(current,prior.call(memory,current));
             }
-            const options=this.goldMap.startedComplete ? mappedGold(this.world?.history?.original?.cloud,this.lightningGoal) :
+            const options=this.goldMap.startedComplete ? mappedGold(
+                this.world?.history?.original?.cloud,this.lightningGoal,this.supply,this.round.slots) :
                 this.estimateDepth || this.remaining?.estimateDepth ? firstGold : {...gold,afterReward:null};
             this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,options,[],null,this.base);
         } else if(this.mappedColor){
@@ -327,6 +344,20 @@ export class PlayHint extends HintSession {
         const mode=cloud?.mode??input.resumeMode;
         if(cloud?.mode==='ordinary')this.session.reviewV1=cloud.reviewV1;
         if(mode==='color' || mode==='gold')this.session.detected=mode;
+    }
+    // A local segment retains the verified lightning counter only.
+    // Never attach old slot IDs, hidden faces or an undo target.
+    resumeGold(prior,input){
+        const s=this.session;
+        s.detected='gold';
+        s.lightningGoal=prior.session.lightningGoal;
+        s.collected=prior.session.collected;
+        if(prior.paid){
+            this.paid=true;
+            s.base.memory.paid=true;
+            s.goldMap=new GoldMemory(this.round,s.pitch);
+            s.goldMap.reward({cards:[]},input,null);
+        }
     }
     mayRecolor(old,now,pick,item,input){
         const s=this.session,hand=this.frame.view.tray;
@@ -589,7 +620,7 @@ class SnapshotHint extends PlayHint {
         // round, and a pending choice alone cannot authorize a pick.
         let recovered=checkGap(this,input,true,problem) ??
             followRepeat(this,input,this.pendingRepeat) ??
-            (this.awaitingMove && (paidBoardSource(this,input) ?? recoverPlainPick(this,input) ??
+            (this.awaitingMove && (paidReveal(this,input) ?? paidBoardSource(this,input) ?? recoverPlainPick(this,input) ??
                 singleBoardSource(this,input,repeatCandidates(this,input))));
         if(!recovered)recovered=recoverColorPair(this,input);
         if(!recovered)recovered=recoverStackTurn(this,input);

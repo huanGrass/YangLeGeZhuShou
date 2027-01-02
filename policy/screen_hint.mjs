@@ -2,7 +2,9 @@
 import {HintSession} from './screen_hint_session.mjs';
 import {ManualHistory,isOpening,matchesOpening} from './screen_learning.mjs';
 import {attachCloud} from './cloud_map.mjs';
+import {fillsTray} from './lightning.mjs';
 import {canResumeVisible} from './pick_recovery.mjs';
+import {estimatePicks,estimateAfterRevival,refineEstimate,calibrationInfo,projectedAdvice} from './auto_calibration.mjs';
 
 const folder='maps';
 let game=null, partial=null;
@@ -96,7 +98,7 @@ function completesOpening(last,input) {
             Math.max(Math.abs(c.x-p.x),Math.abs(c.y-p.y))<input.pitch*.12));
 }
 
-function recommend(input,Session) {
+function recommend(input,Session,auto) {
     if (input.victory) {
         const result=!partial && game?.finish();
         game=partial=null;
@@ -113,6 +115,16 @@ function recommend(input,Session) {
             game=new Session(input,history);
     }
     delete input.cloudChanged;
+    if(!auto && partial?.calibrated){
+        const prior=partial.interrupted;
+        if(prior){
+            game=prior.history ? prior : null;
+            partial=game ? null : prior;
+        }else{
+            partial.calibrated=false;
+            partial.estimate=null;
+        }
+    }
     // A single transfer cannot spend both items. Keep the verified board
     // until the button and reserve agree, including on a visible seventh pick.
     const last=game??partial;
@@ -128,19 +140,31 @@ function recommend(input,Session) {
         // A transient scan may revert to the verified board before the
         // player acts. The suspended session still owns its exact history.
         const prior=partial.interrupted;
-        if(prior && !input.spent?.length && !input.pendingShuffle &&
-           prior.frame.view.tray.length===input.tray.length &&
-           prior.frame.view.tray.every((f,i)=>input.tray[i]===f)){
+        const retryOrigin=prior && partial.estimate && partial.steps<3 &&
+            (partial.frame.view.tray.length!==input.tray.length ||
+             partial.frame.view.tray.some((f,i)=>input.tray[i]!==f) ||
+             JSON.stringify(partial.frame.view.cards)!==JSON.stringify(input.cards));
+        if(prior && !input.spent?.length && !input.pendingShuffle && !input.returned &&
+           (retryOrigin || !partial.steps && prior.frame.view.tray.length===input.tray.length &&
+            prior.frame.view.tray.every((f,i)=>input.tray[i]===f))){
             const resumed=prior.advise(input);
             if(resumed){
                 game=prior.history ? prior : null;
                 partial=game ? null : prior;
-                return resumed;
+                return {...resumed,recalibrated:true};
             }
         }
+        const refined=refineEstimate(partial,input);
+        const previousSteps=partial.steps;
         const result=partial.advise(input);
         if (result) {
-            if(result.steps || result.usedItem)partial.interrupted=null;
+            if(partial.calibrated){
+                if(refined)partial.estimate=refined;
+                else if(result.usedItem || (result.steps!==previousSteps &&
+                    partial.estimate?.paths[0].taken))partial.estimate=null;
+                if(result.steps>=3 || result.usedItem || !partial.estimate && result.steps)
+                    partial.interrupted=null;
+            }else if(result.steps || result.usedItem)partial.interrupted=null;
             return result;
         }
     }
@@ -171,16 +195,25 @@ function recommend(input,Session) {
     // Never record a guessed sequence between two distant observations.
     // Use the same history-free player as a mid-game join. The saved
     // round stays untouched and no stale undo target or prefix carries over.
-    if(last?.retry && canResumeVisible(last,input)){
+    const estimate=auto && last?.retry ?
+        estimatePicks(last,input) ?? estimateAfterRevival(last,input) : null;
+    if(last?.retry && (estimate || canResumeVisible(last,input))){
         const current={...input,undoFace:null};
         const local=new Session(current);
+        if(last.session.activeGold)local.resumeGold(last,current);
         const result=local.advise(current);
         if(result?.index!=null && !result.item && !result.issue){
-            local.interrupted=last;
+            // Keep the original session available for independent proof.
+            // retry retains the tray needed to verify a later double pick.
+            if(estimate)last.retry(input);
+            local.interrupted=last.interrupted??last;
             local.rejoinedAt=last.rejoinedAt??last.steps;
+            local.calibrated=auto;
+            local.estimate=last.rejoinedAt==null ? estimate : null;
             game=null;
             partial=local;
-            return {...result,resumedVisible:true,risk:result.risk??'部分步骤未确认，按当前牌面继续提示'};
+            return {...result,resumedVisible:true,risk:result.risk??(estimate ?
+                '已按当前牌面校准，继续核对上一步' : '部分步骤未确认，按当前牌面继续提示')};
         }
     }
     // A gap or an ambiguous transition must not advance the last verified
@@ -203,13 +236,24 @@ export function createRunner(Session) {
         // Keep both the setting and the resulting plan out of the replay log.
         const multiStep=input.multiStep===true;
         delete input.multiStep;
+        const auto=input.autoCalibrate===true;
+        delete input.autoCalibrate;
+        const ignoreOffer=input.ignoreOffer===true;
+        delete input.ignoreOffer;
         // This proof belongs only to a verified checkpoint event. Live
         // observations must supply the actual intervening frame.
         delete input.repeatTray;
         const restored=!game && !partial && log.restore(input,multiStep);
         if(restored)game=restored;
-        const result=recommend(input,Session);
+        if(ignoreOffer && (game??partial)){
+            (game??partial).expected=null;
+            (game??partial).offer=null;
+        }
+        let result=recommend(input,Session,auto);
         if(partial?.rejoinedAt!=null)result.rejoinedAt=partial.rejoinedAt;
+        if(partial?.calibrated && !result.outOfSync){
+            result={...projectedAdvice(partial,Session,result),...calibrationInfo(partial)};
+        }
         log.record(game,input,result);
         if(restored){
             result.restoredItems={...input.items};
@@ -222,7 +266,13 @@ export function createRunner(Session) {
         // Keep only the current offer. An unreadable observation cannot
         // overwrite the expected states of the last verified board.
         if(result && !result.outOfSync){
-            const advice=(game??partial)?.prepareMoves?.(result,!!game && multiStep) ?? result;
+            let advice=(game??partial)?.prepareMoves?.(result,!!game && multiStep) ?? result;
+            // Compare the final screenshot index, after projected picks and
+            // retained multi-step offers have replaced the original score.
+            if(advice.index!=null && input.tray.length===6 && !advice.item && !advice.awaitingMove){
+                advice={...advice,needsRevive:fillsTray(input.tray,input.cards[advice.index],
+                    advice.collected,advice.lightningGoal)};
+            }
             if(!game?.matched)return advice;
             // Use screenshot indices, not template IDs. Keep raw detections
             // intact for replay and never reuse these indices on a failed scan.

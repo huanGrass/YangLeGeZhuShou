@@ -209,7 +209,7 @@ struct Engine {
         if (lastMove && !interlocked::Search::lastMoveApplies(p)) return -1;
         if (crowded && !alternatives::Review::applies(p)) return -1;
         const bool compare = crowded || lastMove || interlocked::Search::applies(p, paired);
-        const bool allowBeforeRevive = compare || Solver::timedPressure(p);
+        const bool allowBeforeRevive = compare || Solver::timedPressure(p) || Solver::reviewClock(p);
         auto canUse = [&](int a) { return Solver::legalItem(p, a, allowBeforeRevive); };
         if (!canUse(state[6]) && !selectable(p, state[6])) return -1;
         relabel(p);

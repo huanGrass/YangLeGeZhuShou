@@ -549,6 +549,150 @@ void main() {
       expect(resumed.evaluate(reward)['steps'], 12);
     }, skip: !native);
 
+    test('a paid stack loses its stripes before a same-face two-site jump', () {
+      prepareGold(12, blind: true);
+      // The fourth top has six more layers. The reward leaves a hole
+      // between the second top and the four remaining layers.
+      final world = maps['world'];
+      final layout = world['layout'] as List;
+      for (var dx = 1; dx <= 6; dx++) {
+        layout.add([
+          48 + dx,
+          0,
+          true,
+          [15, for (var j = 24; j < layout.length; j++) j]
+        ]);
+      }
+      world['supply']['quotas'][2][0] += 6;
+      final runtime = engine();
+      for (var i = 0; i < 12; i++) {
+        final bolt = frame(0, List.filled(i % 3, 17), blind: true);
+        expect(runtime.evaluate(bolt)['collected'], i);
+      }
+      final reward = frame(10, [], blind: true);
+      expect(runtime.evaluate(reward)['paid'], true);
+      final cards = reward['cards'] as List<Json>;
+      final stack = cards[3];
+      // Leave other selectable copies of the same face in place.
+      final hand = <int>[];
+      for (final index in [8, 7, 5, 4, 0]) {
+        hand.add(cards.removeAt(index)['face']);
+        expect(runtime.evaluate({...reward, 'tray': hand})['steps'],
+            12 + hand.length);
+      }
+      stack['x'] = 570;
+      stack['blind'] = false;
+      final before = runtime.evaluate({
+        ...reward,
+        'tray': [...hand, 1]
+      });
+      expect(before['steps'], 18);
+      final saved = runtime.read('round-v1.json');
+      Json jump({int x = 590, int dx = 1, int depth = 4}) {
+        final top = {
+          ...stack,
+          'x': x,
+          'blind': true,
+          'rim': {'dx': dx, 'count': depth},
+          'stack': {
+            'remaining': depth,
+            'path': [
+              for (var i = 0; i < depth; i++) [i * dx, 0]
+            ],
+            'bolts': []
+          }
+        };
+        return {
+          ...reward,
+          'tray': [3, 3, 2, 2],
+          'cards': [
+            top,
+            for (final c in cards)
+              if (c != stack) {...c}
+          ]
+        };
+      }
+
+      final shifted = jump();
+      shifted['cards'][1]['y'] += 4;
+      for (final bad in [
+        jump(x: 550, dx: -1),
+        jump(dx: -1),
+        jump(depth: 5), // One layer past the original end.
+        shifted,
+        jump()..['items'] = {...reward['items'], 'undo': false},
+        jump()..['spent'] = ['shuffle'],
+        jump()..['tray'] = [3, 3, 2, 1],
+      ]) {
+        final result = runtime.evaluate(bad);
+        expect(result['outOfSync'], true);
+        expect(runtime.read('round-v1.json'), saved);
+      }
+      final after = runtime.evaluate(jump());
+      expect(after['outOfSync'], isNot(true));
+      expect(after['steps'], 19);
+      expect(after['cleared'], before['cleared'] + 3);
+      expect(after['collected'], 12);
+      expect(after['paid'], true);
+      expect(runtime.evaluate(jump())['steps'], 19);
+      runtime.close();
+      final resumed = engine(cloud: false).evaluate(jump());
+      expect(resumed['restoredItems'], isNotNull);
+      expect(resumed['steps'], 19);
+      expect(resumed['cleared'], after['cleared']);
+    }, skip: !native);
+
+    for (final direction in [-1, 1]) {
+      test('a false striped edge reveals a diagonal tile ($direction)', () {
+        prepareGold(12);
+        maps['world']['layout'][22] = [
+          12 + 4 * direction,
+          4,
+          false,
+          [12]
+        ];
+        final runtime = engine();
+        for (var i = 0; i < 12; i++) {
+          expect(
+              runtime.evaluate(frame(0, List.filled(i % 3, 17)))['collected'],
+              i);
+        }
+        final before = frame(10, []);
+        before['cards'][0]['blind'] = true;
+        before['cards'][0]['rim'] = {'dx': 1, 'count': 2};
+        expect(runtime.evaluate(before)['paid'], true);
+        final saved = runtime.read('round-v1.json');
+        Json reveal() {
+          final next = frame(10, [1]);
+          final card = next['cards'][0];
+          card['x'] += 40 * direction;
+          card['y'] += 40;
+          card['face'] = 3;
+          return next;
+        }
+
+        for (final bad in [
+          reveal()..['tray'] = [2],
+          reveal()..['cards'][0]['y'] += 10,
+          reveal()..['cards'][1]['face'] = 3,
+          reveal()..['spent'] = ['shuffle'],
+        ]) {
+          expect(runtime.evaluate(bad)['outOfSync'], true);
+          expect(runtime.read('round-v1.json'), saved);
+        }
+        final after = runtime.evaluate(reveal());
+        expect(after['outOfSync'], isNot(true));
+        expect(after['steps'], 13);
+        expect(after['collected'], 12);
+        expect(after['index'], isNotNull);
+        expect(runtime.evaluate(reveal())['steps'], 13);
+        runtime.close();
+        final resumed = engine(cloud: false).evaluate(reveal());
+        expect(resumed['restoredItems'], isNotNull);
+        expect(resumed['steps'], 13);
+      }, skip: !native);
+    }
+
     test('one tray change commits no particular site and survives restart', () {
       final runtime = paid();
       final one = frame(10, [1]);

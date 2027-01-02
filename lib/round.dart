@@ -264,6 +264,15 @@ class Board {
 
   Tile? get best => _pick == null ? null : tiles[_pick!];
 
+  String? get pickWarning {
+    if (best != null && advice['needsRevive'] == true) return '这一步需要复活';
+    if (best != null && hand.length < 6 && advice['scoreMode'] == 'revive') {
+      return '这一步可能需要复活';
+    }
+    final risk = advice['risk'];
+    return risk is String && risk.isNotEmpty ? risk : null;
+  }
+
   // A strict prefix never includes a covered site beyond an intact target.
   int pickedPrefix(Board prior,
       {bool allowFalling = false, bool requireTray = false}) {

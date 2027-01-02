@@ -217,7 +217,7 @@ export function visiblePicks(game,result){
        result.scoreMode!=='beam' || result.index==null || result.item || result.risk ||
        result.outOfSync || result.awaitingMove || result.issue || game.paid ||
        s.world?.colors.known.size || game.history?.pendingReveal!=null ||
-       s.observation.v.active<=18)return null;
+       s.observation.v.active<=18 || s.lastUndo!=null)return null;
     const {cards,tray}=frame.view;
     if(cards.some(c=>c.marked || c.gold!=null || c.face<1 || c.face>16 || c.stack?.bolts?.length) ||
        tray.includes(17))return null;

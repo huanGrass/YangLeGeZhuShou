@@ -18,6 +18,115 @@ Future<Directory> memoryFolder() async => Directory(Platform.isAndroid
         .invokeMethod<String>('dataFolder'))!
     : '${File(Platform.resolvedExecutable).parent.path}/data/user-v2/tile_memory');
 
+// Use only IDs from this capture. Never teach patterns, assume a tool,
+// or occupy the seventh slot without an immediate matching triple.
+Map<String, dynamic>? quickAdvice(Board board, String code) {
+  if (!board.valid ||
+      board.offBoard ||
+      board.patternConflict != null ||
+      board.hand.length >= 7 ||
+      board.introductory() ||
+      board.observed.length < board.tiles.length) return null;
+  final hand = <int, int>{}, ready = <int, int>{};
+  void add(Map<int, int> counts, int face) =>
+      counts[face] = (counts[face] ?? 0) + 1;
+  for (final (i, f) in board.hand.indexed) {
+    final bolt = i < board.boltSlots.length && board.boltSlots[i] == 1;
+    if (!bolt && f <= 0) return null;
+    add(hand, bolt ? -1 : f);
+  }
+  if (hand.values.any((n) => n > 2)) return null;
+  final faces = <int>[];
+  for (final (i, t) in board.tiles.indexed) {
+    final c = board.observed[i];
+    if (c['x'] != t.x ||
+        c['y'] != t.y ||
+        c['parents'] is! List ||
+        (c['parents'] as List).isNotEmpty ||
+        c['marked'] == true) return null;
+    final f = c['gold'] != null ? -1 : c['face'];
+    if (f is! int || f == 0) return null;
+    faces.add(f);
+    add(ready, f);
+  }
+  int? best;
+  var highest = -1;
+  for (final (i, face) in faces.indexed) {
+    final held = hand[face] ?? 0, available = ready[face]!;
+    final triple = held + available >= 3 && board.hand.length + 2 - held < 7;
+    if (board.hand.length >= 5 && !triple) continue;
+    final timer = board.observed[i]['gold'];
+    final score = (held == 2 ? 100 : 0) +
+        (triple ? 30 : 0) +
+        (timer is int && timer > 0 ? 25 : 0) +
+        held * 8 +
+        available.clamp(0, 3);
+    if (score > highest) {
+      best = i;
+      highest = score;
+    }
+  }
+  return best == null
+      ? null
+      : {
+          'index': best,
+          'calibration': 'quick',
+          'scoreFailure': code,
+          'risk': '按当前明牌快速推荐，下一帧重试完整评分',
+          'learning': false,
+        };
+}
+
+// A timed-out worker can still complete a checkpoint. Don't queue a
+// second copy of that move or send its late answer to a newer frame.
+class ScoreRecovery {
+  ScoreRecovery({this.deadline = const Duration(seconds: 6)});
+  final Duration deadline;
+  Future<Map<String, dynamic>>? _late;
+  final _ignore = <WindowKey>{};
+
+  Future<Map<String, dynamic>> score(Board b,
+      Future<Map<String, dynamic>> Function(bool ignoreOffer) request) async {
+    Map<String, dynamic> fallback(String code) {
+      _ignore.add(b.window);
+      final fast = quickAdvice(b, code);
+      if (fast == null) throw code == 'P05' ? 'timeout' : 'planner';
+      return fast;
+    }
+
+    if (_late != null) return fallback('P05');
+    bool expired = false;
+    Future<Map<String, dynamic>> attempt() async {
+      try {
+        return await request(_ignore.remove(b.window));
+      } catch (e) {
+        if (e != 'planner' || expired) rethrow;
+        return request(true);
+      }
+    }
+
+    final task = attempt();
+    try {
+      return await task.timeout(deadline, onTimeout: () {
+        // With no safe visible move, the full scorer is still the best
+        // chance to find a tool or an exit. Keep its original deadline.
+        if (quickAdvice(b, 'P05') == null) return task;
+        expired = true;
+        _late = task;
+        void settled() {
+          if (identical(_late, task)) _late = null;
+        }
+
+        task.then<void>((_) => settled(), onError: (Object _) => settled());
+        return fallback('P05');
+      });
+    } catch (e) {
+      if (e == 'planner') return fallback('P03');
+      rethrow;
+    }
+  }
+}
+
 // A single worker serializes the windows' scores and shared pattern updates.
 // It receives board observations, never the captured pixels.
 class Planner {
@@ -26,6 +135,7 @@ class Planner {
   Future<SendPort>? _start;
   Map<String, dynamic>? cloudMaps, _sentMaps;
   Uint8List? _bank;
+  final _recovery = ScoreRecovery();
   int? get patternCount => _bank == null ? null : _bank!.length ~/ patternBytes;
 
   bool needsExtraSettle(Board board, Board? prior) =>
@@ -103,6 +213,31 @@ class Planner {
 
   Future<Map<String, dynamic>> send(Board? b,
       [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
+    if (b == null ||
+        options['autoCalibrate'] == false ||
+        options['items'] != null ||
+        options['newRound'] == true) {
+      return _request(b, options, progress);
+    }
+    bool active = true;
+    try {
+      return await _recovery.score(
+          b,
+          (ignore) => _request(
+              b,
+              {...options, if (ignore) 'ignoreOffer': true},
+              progress == null
+                  ? null
+                  : (stage, ms) {
+                      if (active) progress(stage, ms);
+                    }));
+    } finally {
+      active = false;
+    }
+  }
+
+  Future<Map<String, dynamic>> _request(
+      Board? b, Map<String, dynamic> options, PlanProgress? progress) async {
     final port = await (_start ??= _init());
     final reply = ReceivePort();
     try {

@@ -170,16 +170,11 @@ class PositionMarks extends CustomPainter {
         bottom = board.height * s;
     final item = board.advice['item'];
     final k = item is String ? toolKeys.indexOf(item) : -1;
-    final caution = board.advice['risk'];
     final String? label = item == 'revive'
         ? '请确认能否复活'
         : k >= 0
             ? '建议使用${_names[k]}'
-            : board.advice['scoreMode'] == 'revive'
-                ? '这一步可能需要复活'
-                : caution is String && caution.isNotEmpty
-                    ? caution
-                    : null;
+            : board.pickWarning;
     if (label != null) {
       final f = focus;
       final y = f != null && f.tool

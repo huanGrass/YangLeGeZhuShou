@@ -225,20 +225,32 @@ export class HintSession {
                 Math.max(Math.abs(c.x-top.x),Math.abs(c.y-top.y))<.85*pitch));
     }
 
-    // Two transfers can cover an entire reserve row. Some captures show
-    // empty columns until the last top is removed. A newly visible column
-    // must be part of the exact row recorded before the second transfer.
+    // A newly visible column must be part of the row recorded before
+    // the second transfer. Its face and column are independent evidence.
     revealsReserve(old,now,pick,input) {
         const row=this.buriedRow, pitch=this.session.pitch;
         if(!pick?.reserve || !row?.length || input.spent?.length || input.pendingShuffle ||
-           old.filter(c=>c.reserve).length!==1 || input.items.move_out || input.items.revive ||
+           input.items.move_out || input.items.revive ||
            Math.abs(input.pitch-pitch)>4)return false;
-        const seen=now.filter(c=>c.reserve);
+        const prior=old.filter(c=>c.reserve), seen=now.filter(c=>c.reserve);
+        const matches=(a,b)=>a.face===b.face && Math.abs(a.x-b.x)<.08*pitch &&
+            Math.abs(a.y-b.y)<.25*pitch;
+        if(prior.length>1){
+            // A triple can expose a lower column while another top
+            // survives. project() already verified all surviving tops.
+            const tray=this.frame.view.tray;
+            if(!this.session.activeGold || this.session.items.move_out || this.session.items.revive ||
+               input.reviveUncertain || input.returned ||
+               tray.length!==input.tray.length+2 || !same(insert(tray,pick.face),input.tray) ||
+               seen.length!==prior.length || seen.some(c=>Math.abs(c.x-pick.x)<.35*pitch))return false;
+            const added=seen.filter(c=>!prior.some(t=>Math.abs(c.x-t.x)<.35*pitch));
+            return added.length===1 && row.filter(c=>matches(c,added[0])).length===1 &&
+                prior.every(c=>c===pick || seen.some(t=>matches(c,t)));
+        }
         if(row.length!==seen.length || now.length-seen.length!==old.length-1)return false;
         const rest=new Set(seen);
         for(const c of row){
-            const peers=[...rest].filter(t=>t.face===c.face &&
-                Math.abs(t.x-c.x)<.08*pitch && Math.abs(t.y-c.y)<.25*pitch);
+            const peers=[...rest].filter(t=>matches(c,t));
             if(peers.length!==1)return false;
             rest.delete(peers[0]);
         }
@@ -346,20 +358,25 @@ export class HintSession {
     // a gap. Require exact support from the next layer, without overriding
     // measured motion, a reserve transfer, or another plausible source.
     mappedStack(input,card,shift) {
-        if(!card.blind || card.reserve || card.stack || card.rim || input.spent?.length)return null;
+        if(card.reserve || card.stack || card.rim || input.spent?.length)return null;
         const frame=this.project(input,card);
         if(!frame)return null;
-        const pitch=this.session.pitch;
-        const next=tops(frame.view).filter(n=>n.blind && !n.reserve && !n.stack && !n.rim &&
+        const {pitch,remaining:r}=this.session;
+        const next=tops(frame.view).filter(n=>n.blind && !n.reserve &&
             n.face===card.face && Math.max(Math.abs(n.x-card.x),Math.abs(n.y-card.y))<.30*pitch);
         if(next.length!==1)return null;
         const n=next[0], dx=(n.x-card.x)/pitch, dy=(n.y-card.y)/pitch;
         const still=shift==='still' && Math.max(Math.abs(dx),Math.abs(dy))<.025;
         const jump=shift==='moving' && Math.abs(Math.max(Math.abs(dx),Math.abs(dy))-.25)<.025 &&
             Math.min(Math.abs(dx),Math.abs(dy))<.025;
+        // A hole left by the reward can hide the stripes until the next
+        // top appears. Only the original stack can explain that change.
+        if(!card.blind || n.stack || n.rim){
+            if(!jump || this.matched || !this.paid || !r?.template ||
+               !this.stationaryBackground(input,card,n) || !r.blindJump(this.session,card,n))return null;
+        }
         if(!this.matched && this.paid && shift==='moving' &&
            Math.abs(Math.abs(dx)-.125)<.025 && Math.abs(Math.abs(dy)-.125)<.025){
-            const r=this.session.remaining;
             return r?.template && this.stationaryBackground(input,card,n) &&
                 r.blindTurn(this.session,card,n) ? frame : null;
         }
@@ -371,7 +388,6 @@ export class HintSession {
         }else{
             // After the lightning payout a middle tile may be gone. Require a
             // visible jump along the original stack in its original direction.
-            const r=this.session.remaining;
             if(!jump || !this.paid || !r)return null;
             if(!r.template)return this.paidStackJump(input,card,n) ? frame : null;
             const live=c=>(r.buckets.get(r.locate(c))??[]).filter(j=>r.live[j]);
@@ -623,9 +639,11 @@ export class HintSession {
                 const seen=tops(frame.view).filter(c=>c.reserve);
                 // Keep only the still-covered row. Appearing lower cards
                 // cannot authorize a second reappearance later.
-                if(seen.some(c=>Math.abs(c.x-card.value.x)<.08*s.pitch))
-                    this.buriedRow=this.buriedRow.filter(c=>Math.abs(c.x-card.value.x)>=.08*s.pitch);
-                if(tops(previous).filter(c=>c.reserve).length===1)this.buriedRow=null;
+                const prior=tops(previous).filter(c=>c.reserve);
+                const exposed=seen.filter(c=>!prior.some(t=>t!==card.value &&
+                    Math.abs(t.x-c.x)<.08*s.pitch));
+                this.buriedRow=this.buriedRow.filter(c=>!exposed.some(t=>Math.abs(t.x-c.x)<.08*s.pitch));
+                if(prior.length===1)this.buriedRow=null;
             }
         }
         if (!this.matched && !this.steps && !card && !item && (input.undoFace || input.pendingShuffle)) {
@@ -663,6 +681,7 @@ export class HintSession {
             }else this.steps--;
             this.beforePick=this.picked=this.earlierPick=null;
             s.lastUndo=null;
+            s.undoFollowup=null;
             s.remaining.previous=null;
             s.remaining.pickedSlot=undefined;
             s.resume(null,false);

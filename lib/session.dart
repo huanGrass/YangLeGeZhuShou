@@ -821,6 +821,8 @@ class _Game {
       'pendingShuffle': nextPending,
       'rules': options['rules'] ?? 'auto',
       if (options['multiStep'] == true) 'multiStep': true,
+      if (options['autoCalibrate'] != false) 'autoCalibrate': true,
+      if (options['ignoreOffer'] == true) 'ignoreOffer': true,
       if (options['returned'] == true) 'returned': true,
       'colorFaces': colors.toList()..sort(),
     };
@@ -916,7 +918,7 @@ class _Game {
       undoFace = nextUndo;
       pending = nextPending;
       suggestion = output['item'];
-      verifiedSteps = output['steps'] as int? ?? 0;
+      verifiedSteps = (output['rejoinedAt'] ?? output['steps']) as int? ?? 0;
       final accepted = output['awaitingMove'] == true || output['issue'] != null
           ? proposed
           : play._centerPatterns(proposed, b, ids);

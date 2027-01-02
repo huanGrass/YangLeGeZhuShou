@@ -3,6 +3,14 @@
 export const defaultGoal=10;
 export const boltsNeeded=view=>(view.lightningGoal??defaultGoal)-view.collected;
 
+// Both a triple and an immediate payout resolve before the seventh-slot check.
+// Use the observed timer, never a forecast, a reserve copy or a spent bolt.
+export function fillsTray(tray,card,collected,goal=defaultGoal){
+    if(tray.length!==6 || tray.filter(f=>f===card.face).length===2)return false;
+    return !(goal-collected===1 && card.face===17 && !card.reserve && !card.forecast &&
+        Number.isInteger(card.gold) && card.gold>=1 && card.gold<=4);
+}
+
 // A setup pick may be rejected by tray safety or replaced by an item.
 // Recheck the observed board after those reviews, before pausing the hint.
 export function immediateReward(view,action,rewardStart=null) {

@@ -1,6 +1,7 @@
 #pragma once
 #include "chains.hpp"
 #include "weights.hpp"
+#include "clock_value.hpp"
 
 namespace tiles::mapped {
 // Fixed work limits make a decision reproducible. Late in a round the
@@ -9,6 +10,8 @@ struct Limits {
     int samples = 60, batch = 10, horizon = 15;
     int candidates = 7, rivals = 2, rolloutWidth = 9, rolloutDepth = 10;
     int confidence = 12;
+    int expansionLimit = 1960;
+    bool protectTimer = false;
     float minimum = -.0018f, margin = .009f;
     float early = 0, middle = 0;
     static Limits forPosition(const Public& p) {
@@ -107,11 +110,17 @@ struct Comparison {
         int move;
         u64 key = 0;
         bool done = false;
+        float missedReward = 0;
         float result = 0;
 
         void finish() {
             done = true;
             result = game.p.active ? -.45f * game.p.active * .01f : 1;
+            if (missedReward) {
+                float end = game.p.active ? -.18f * game.p.active * .01f : 1.f;
+                if (game.p.early()) end -= missedReward;
+                result += end - result;
+            }
         }
         void advance() {
             if (done) return;
@@ -138,6 +147,8 @@ struct Comparison {
     Proposals shortlist;
     Vista predictor;
     Limits limits;
+    bool timedRoot = false;
+    float missedReward = 0;
     int expanded, wideReviews, initialVisible, profile;
     Pattern pattern;
 
@@ -172,6 +183,42 @@ struct Comparison {
             }
         }
         return choice;
+    }
+
+    // Only a rollout can see this projection. Protected fixed positions
+    // may inform a route but never become selectable without exposure.
+    int projected(const Public& p, Options opt) {
+        opt.style = Options::Style::Clock;
+        opt.transfer = p.items.move || p.items.revive;
+        Public copy = p;
+        if (p.items.shuffle) {
+            (p.g->supply.fixed & p.live).each([&](int i) {
+                if (!p.known.test(i) && (p.g->slot[i].blockers & p.live).count() <= 6) {
+                    copy.known.set(i);
+                    copy.face[i] = 17;
+                }
+            });
+        }
+        const int action = player.review(copy, opt);
+        const int ttl = p.expiry();
+        if (ttl >= 5) return action;
+        if (p.needed() == 1) {
+            const int next = schedule(p, action);
+            if (next < 0 || p.tray.n < 6 || p.items.revive || p.tray.count[p.face[next]] == 2)
+                return next;
+        }
+        if (p.expired >= 4 || (p.needed() <= 3 && p.active <= 135)) {
+            int bolt = -1;
+            float rank = -1;
+            p.ready.each([&](int i) {
+                if (p.tick[i] == ttl && p.g->slot[i].root > rank) {
+                    bolt = i;
+                    rank = p.g->slot[i].root;
+                }
+            });
+            if (bolt >= 0 && (p.tray.count[17] == 2 || (ttl <= 1 && p.tray.n <= 4))) return bolt;
+        }
+        return action;
     }
 
     void choose(Side& side, int step) {
@@ -213,9 +260,19 @@ struct Comparison {
             }
             hit.key = key;
             ++expanded;
-            hit.move = player.review(p, opt);
-            if (review) hit.move = refine(p, hit.move, opt);
-            if (p.early()) hit.move = schedule(p, hit.move);
+            if (timedRoot && p.early()) {
+                hit.move = projected(p, opt);
+            } else {
+                // Keep one general continuation in every four draws after
+                // a simulated payout. Alternatives share the same profile.
+                if (timedRoot && p.paid() && profile < 3) {
+                    opt.style = Options::Style::Clock;
+                    opt.transfer = p.items.move || p.items.revive;
+                }
+                hit.move = player.review(p, opt);
+                if (review) hit.move = refine(p, hit.move, opt);
+                if (p.early()) hit.move = schedule(p, hit.move);
+            }
         }
         side.move = hit.move;
         if (side.move == STOP) side.finish();
@@ -229,6 +286,16 @@ struct Comparison {
         float features[E];
         const auto& p = s.game.p;
         predictor.encode(p, features);
+        if (timedRoot) {
+            float all[timed::inputs], v[4];
+            std::copy(features, features + E, all);
+            timed::describe(p, all + E);
+            timed::forecast().predict(all, v);
+            const float value = v[0] - .18f * v[1] + missedReward * (v[2] - 1) + .02f * (v[3] - 1);
+            // A payout that exhausts the bolt supply also removes a
+            // possible stranded triple from both main piles.
+            return p.paid() && p.used[17] >= p.g->supply.gold ? value + .018f : value;
+        }
         float score = model::weights().outcome.evaluate(features);
         if (p.early()) {
             int active = 0;
@@ -243,6 +310,7 @@ struct Comparison {
     // horizon keeps recommendations independent of the processor speed.
     float paired(const World& world, int a, int b, Horizon& forecast) {
         Side old{world, a}, next{world, b};
+        if (timedRoot) old.missedReward = next.missedReward = missedReward;
         float diff = 0, remaining = 1;
         for (int i = 1; i <= limits.horizon; i++) {
             old.advance();
@@ -302,6 +370,9 @@ struct Comparison {
         if (!count) return incumbent;
         Inventory inventory;
         if (!inventory.fit(p, true)) return incumbent;
+        timedRoot = timed::applies(p);
+        missedReward = cfg.protectTimer ? .18f : .075f;
+        if (timedRoot && !cfg.protectTimer) cfg.expansionLimit = 2200;
         limits = cfg;
         pattern.plain.n = pattern.color.n = 0;
         expanded = wideReviews = 0;
@@ -333,7 +404,7 @@ struct Comparison {
                     float estimate = float((r.sum + cfg.confidence * r.expected) / (i + cfg.confidence));
                     estimate += r.chain;
                     float error = std::sqrt(float(std::max(.05, r.squares - r.sum * r.sum / i))) / i;
-                    if (i == cfg.samples || expanded >= 1960 || estimate - 1.95f * error > cfg.margin) {
+                    if (i == cfg.samples || expanded >= cfg.expansionLimit || estimate - 1.95f * error > cfg.margin) {
                         // The comparator requires an improvement over the switching
                         // margin. Report net gains in points relative to staying put.
                         if (report) {
@@ -424,6 +495,89 @@ struct Solver {
         return check.compare(p, original, Limits::forItems(p, original), original < 0 ? report : nullptr);
     }
 
+    // Items leave the visible countdown unchanged. When a move or undo
+    // is legal it can buy room for a timer which would otherwise be lost.
+    static bool reviewClock(const Public& p) {
+        return timed::applies(p) && p.needed() > 1 && p.collected >= 2 &&
+               p.expiry() <= 2 && p.expired >= 2;
+    }
+
+    int clocks(const Public& p, int incumbent, ReviewScores* report) {
+        const int ttl = p.expiry(), load = p.tray.n;
+        int bolt = -1, active = 0, fixed = 0;
+        float work = -1;
+        p.ready.each([&](int i) {
+            if (p.tick[i]) ++active;
+            if (p.tick[i] != ttl || i == p.lastUndo) return;
+            const auto& s = p.g->slot[i];
+            if (s.root > work) {
+                work = s.root;
+                bolt = i;
+            }
+        });
+        if (bolt < 0) return incumbent;
+        if (p.items.shuffle)
+            (p.g->supply.fixed & p.live).each([&](int i) { fixed += !p.ready.test(i); });
+        const int held = p.tray.count[17];
+        const bool critical = p.expired >= 4 || (p.needed() <= 3 && active + fixed <= p.needed());
+        const bool mayPick = held == 2 || load < 6 || p.items.revive;
+        const bool earns = incumbent >= 0 && incumbent < S && p.tick[incumbent];
+        if (ttl == 1 && critical && mayPick && (held == 2 || load <= 3) && !earns) return bolt;
+
+        auto& menu = check.shortlist;
+        auto& d = menu.planner.d;
+        auto opt = base(p);
+        opt.width = 28;
+        opt.transfer = p.items.revive || p.items.move;
+        if (!d.prepare(p, opt)) return incumbent;
+        auto& safe = menu.safety;
+        safe.route(p, d);
+        if (earns && (held == 2 || (ttl == 1 && critical && load < 5))) return incumbent;
+        check.count = 0;
+        if (!earns && mayPick) check.add(bolt, .002f, 4);
+        if (critical && load >= 4) {
+            for (int a : {MOVE, UNDO, SHUFFLE}) {
+                if (a == incumbent || !legalItem(p, a, true)) continue;
+                if (a == SHUFFLE && load == 4) continue;
+                if (check.count < 4) check.add(a, 0, 4);
+            }
+        }
+        if (earns || incumbent < 0 || ttl == 2) {
+            auto& pick = menu.planner.pick;
+            menu.planner.b.search(d, p, opt, pick);
+            int other = -1;
+            float best = -1e20f;
+            for (int j = 0; j < d.r; j++) {
+                const auto& t = d.t[j];
+                const int i = t.site;
+                if (i == p.lastUndo || i == incumbent || t.f == 17 || t.leaf) continue;
+                const int copies = d.held[t.f];
+                if (load >= 6 && !p.items.revive && copies != 2) continue;
+                if (load >= 4 && safe.certain && !safe.routes[j]) continue;
+                if (load >= 5 && !p.items.revive && copies != 2 && !safe.routes[j]) continue;
+                const float v = (pick.best[j] < -1e7f ? -60 : pick.best[j]) + t.gain * .42f + 4 * copies;
+                if (v > best) {
+                    other = i;
+                    best = v;
+                }
+            }
+            if (other >= 0 && check.count < 4) check.add(other, 0, 4);
+        }
+        if (!check.count) return incumbent;
+        Limits cfg;
+        cfg.horizon = 20;
+        cfg.rolloutWidth = 8;
+        cfg.samples = 84;
+        cfg.margin = .008f;
+        cfg.confidence = 0;
+        cfg.batch = 12;
+        cfg.early = .09f;
+        cfg.middle = .13f;
+        cfg.expansionLimit = 5600;
+        cfg.protectTimer = true;
+        return check.compare(p, incumbent, cfg, report);
+    }
+
     int timedItems(const Public& p, int original, ReviewScores* report) {
         auto& d = check.shortlist.planner.d;
         if (!d.prepare(p, base(p))) return original;
@@ -456,9 +610,10 @@ struct Solver {
         if (p.active < 18 || p.active > 285 || (p.mode != Ordinary && p.active > 213) || p.tray.n >= 7)
             return incumbent;
         if (p.early()) {
-            // Keep immediate deadlines and setup for the final
-            // timer under the existing dedicated lightning planner.
-            if (p.active > 204 || p.collected < 2 || p.expiry() <= 2 ||
+            // Keep the existing final timer planner and the visible
+            // last-bolt guard. Only compare earlier deadlines here.
+            if (reviewClock(p)) return clocks(p, incumbent, report);
+            if (p.active > 204 || p.collected < 2 || (p.expiry() <= 2 && !timed::applies(p)) ||
                 (p.needed() == 1 && p.expiry() < 5))
                 return incumbent;
             if (timedPressure(p)) {
@@ -471,6 +626,16 @@ struct Solver {
         }
         if (incumbent < 0) return incumbent;
         Limits cfg = Limits::forPosition(p);
+        if (timed::applies(p)) {
+            cfg.confidence = 9;
+            cfg.minimum = -.006f;
+            cfg.margin = .0085f;
+            cfg.samples = 54;
+            cfg.horizon = 15;
+            cfg.batch = 9;
+            cfg.rolloutWidth = 8;
+            cfg.rolloutDepth = 10;
+        }
         auto& shortlist = check.shortlist;
         if (!shortlist.options(p, incumbent, base(p))) return incumbent;
         const auto& rank = model::weights().rank;

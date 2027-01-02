@@ -107,6 +107,26 @@ void main() {
   AssistantHome home(WidgetTester t) =>
       t.widget<AssistantHome>(find.byType(AssistantHome));
 
+  testWidgets('P02 with a usable pick keeps Android marks and diagnostics',
+      (t) async {
+    await start(t);
+    planner.advice = {
+      'index': 0,
+      'verifiedSteps': 10,
+      'checkpointWarning': '本局断点未保存'
+    };
+    final output = await service.scan(14);
+    await t.pump();
+    expect(output['marks'], isNotEmpty);
+    expect(output['issue'], isNull);
+    expect(home(t).issue, isNull);
+    expect(home(t).lastWarning, 'P02');
+    expect(home(t).onInspect, isNotNull);
+    expect(home(t).onDiagnostic, isNull);
+    expect(service.requests, isEmpty);
+    await service.send('liveStopped');
+  });
+
   testWidgets(
       'Android saves the original projection and keeps scan coordinates',
       (t) async {
